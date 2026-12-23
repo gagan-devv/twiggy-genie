@@ -1,0 +1,102 @@
+import { GoogleGenAI, type FunctionDeclaration, type Schema } from '@google/genai';
+import type { LlmClientLike, LlmTurnInput, LlmTurnOutput, McpToolDefinition } from './types.js';
+
+const UNSUPPORTED_SCHEMA_KEYS = new Set([
+  '$schema',
+  'additionalProperties',
+  '$id',
+  'default',
+  'exclusiveMinimum',
+  'exclusiveMaximum',
+]);
+
+/**
+ * Strips JSON Schema keywords rejected by Google AI Studio / Gemma function declarations.
+ */
+export function cleanSchemaForGenAi(schema: unknown): Schema {
+  if (schema === null || typeof schema !== 'object') {
+    return { type: 'OBJECT' as Schema['type'] };
+  }
+  if (Array.isArray(schema)) {
+    return schema.map(cleanSchemaForGenAi) as unknown as Schema;
+  }
+
+  const out: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(schema as Record<string, unknown>)) {
+    if (UNSUPPORTED_SCHEMA_KEYS.has(key)) continue;
+    if (key === 'properties' && value && typeof value === 'object') {
+      const props: Record<string, unknown> = {};
+      for (const [pKey, pVal] of Object.entries(value as Record<string, unknown>)) {
+        props[pKey] = cleanSchemaForGenAi(pVal);
+      }
+      out.properties = props;
+    } else if (key === 'items' && value && typeof value === 'object') {
+      out.items = cleanSchemaForGenAi(value);
+    } else if (key === 'type' && typeof value === 'string') {
+      out.type = value.toUpperCase();
+    } else {
+      out[key] = value;
+    }
+  }
+  return out as Schema;
+}
+
+export function toFunctionDeclarations(tools: McpToolDefinition[]): FunctionDeclaration[] {
+  return tools.map((t) => ({
+    name: t.name,
+    description: t.description ?? '',
+    parameters: cleanSchemaForGenAi(t.inputSchema),
+  }));
+}
+
+export function createGemmaClient(options?: {
+  apiKey?: string;
+  model?: string;
+}): LlmClientLike {
+  const apiKey = options?.apiKey ?? process.env.GEMINI_API_KEY ?? process.env.GOOGLE_API_KEY;
+  const model = options?.model ?? process.env.GEMMA_MODEL ?? 'gemma-4-31b-it';
+
+  if (!apiKey) {
+    throw new Error('GEMINI_API_KEY (or GOOGLE_API_KEY) is required for Gemma 4 client.');
+  }
+
+  const ai = new GoogleGenAI({ apiKey });
+
+  return {
+    async generate(input: LlmTurnInput): Promise<LlmTurnOutput> {
+      const response = await ai.models.generateContent({
+        model,
+        contents: input.contents,
+        config: {
+          systemInstruction: input.systemInstruction,
+          temperature: 0,
+          tools:
+            input.tools.length > 0
+              ? [{ functionDeclarations: toFunctionDeclarations(input.tools) }]
+              : undefined,
+        },
+      });
+
+      const functionCalls = (response.functionCalls ?? []).map((fc) => ({
+        name: fc.name ?? '',
+        args: (fc.args ?? {}) as Record<string, unknown>,
+      }));
+
+      const usageMeta = response.usageMetadata;
+      const promptTokens = usageMeta?.promptTokenCount ?? 0;
+      const completionTokens = usageMeta?.candidatesTokenCount ?? 0;
+      const totalTokens = usageMeta?.totalTokenCount ?? promptTokens + completionTokens;
+
+      return {
+        text: response.text ?? undefined,
+        functionCalls,
+        usage: {
+          prompt_tokens: promptTokens,
+          completion_tokens: completionTokens,
+          total_tokens: totalTokens,
+          model,
+        },
+      };
+    },
+  };
+}
