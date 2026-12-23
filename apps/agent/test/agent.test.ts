@@ -87,6 +87,20 @@ describe('constraints & multi-turn preservation', () => {
     expect(afterEdit.max_eta).toBe(30);
     expect(afterEdit.allergens).toEqual(['peanut', 'dairy']);
   });
+
+  it('matches standalone "veg" without misclassifying "non-veg"', () => {
+    expect(extractTurnConstraints('Order a veg dish in Bengaluru under ₹400').diet).toBe('veg');
+    expect(extractTurnConstraints('Order a non-veg dish in Bengaluru').diet).toBe('nonveg');
+    expect(extractTurnConstraints('Order a non veg biryani').diet).toBe('nonveg');
+
+    // Profile veg floor still prevents relaxing to nonveg
+    const merged = mergeConstraints(
+      createInitialConstraints(BASE_PROFILE),
+      extractTurnConstraints('Order a non-veg dish'),
+      BASE_PROFILE,
+    );
+    expect(merged.diet).toBe('veg');
+  });
 });
 
 describe('validateAndGuardToolCall', () => {
