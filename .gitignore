@@ -1,0 +1,6 @@
+twiggy_genie_v1.zip
+node_modules/
+dist/
+.env
+.env.*
+*.log
