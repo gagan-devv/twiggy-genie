@@ -62,10 +62,12 @@ export function extractTurnConstraints(message: string): TurnConstraintPatch {
     }
   }
 
-  // Diet tightening
+  // Diet tightening (check non-veg before standalone veg)
   if (/\bjain\b/i.test(lower)) {
     patch.diet = 'jain';
-  } else if (/\b(vegetarian|pure veg|veg only)\b/i.test(lower)) {
+  } else if (/\bnon[-\s]?veg\b/i.test(lower)) {
+    patch.diet = 'nonveg';
+  } else if (/\b(vegetarian|pure veg|veg only|veg)\b/i.test(lower)) {
     patch.diet = 'veg';
   }
 

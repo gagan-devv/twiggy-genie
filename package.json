@@ -10,7 +10,7 @@
   "scripts": {
     "build": "npm run build --workspaces --if-present",
     "test": "npm run test --workspaces --if-present",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "npm run --workspaces --if-present typecheck",
     "db:generate": "npm --workspace=@twiggy/api run db:generate",
     "db:migrate": "npm --workspace=@twiggy/api run db:migrate",
     "db:seed": "npm --workspace=@twiggy/api run db:seed",
