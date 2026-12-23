@@ -45,7 +45,8 @@ async function defaultFetchProfile(apiBaseUrl: string, jwtToken: string): Promis
 }
 
 export function createAgentApp(deps: AgentAppDeps = {}): Hono {
-  const apiBaseUrl = deps.apiBaseUrl ?? process.env.API_URL ?? 'http://localhost:3001';
+  const apiBaseUrl =
+    deps.apiBaseUrl ?? process.env.API_URL ?? process.env.API_BASE_URL ?? 'http://localhost:3001';
   const mcpUrl = deps.mcpUrl ?? process.env.MCP_URL ?? 'http://localhost:3002/mcp';
   const jwtSecret = deps.jwtSecret ?? process.env.JWT_SECRET ?? 'twiggy-dev-secret-change-me';
   const store = deps.sessionStore ?? new SessionStore();
