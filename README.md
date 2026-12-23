@@ -20,7 +20,7 @@ Required environment variables:
 DATABASE_URL=postgres://user:pass@host/db?sslmode=require
 JWT_SECRET=replace-with-a-strong-random-secret
 GEMINI_API_KEY=your-google-ai-studio-key
-GEMMA_MODEL=gemma-4-27b-it
+GEMMA_MODEL=gemma-4-31b-it
 SEED_EVALUATOR_EMAIL=evaluator@twiggy.local
 SEED_EVALUATOR_PASSWORD=evaluator-pass-123
 VM_DOMAIN=your-vm-ip.sslip.io   # or :80 for local HTTP

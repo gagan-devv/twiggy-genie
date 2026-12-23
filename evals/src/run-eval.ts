@@ -61,14 +61,16 @@ async function resolveAuthToken(): Promise<string> {
 }
 
 async function resetAgentState(token: string, sessionId?: string): Promise<void> {
-  await fetch(`${AGENT_BASE_URL}/agent/reset`, {
-    method: 'POST',
-    headers: {
-      'content-type': 'application/json',
-      authorization: `Bearer ${token}`,
-    },
-    body: JSON.stringify(sessionId ? { session_id: sessionId } : {}),
-  }).catch(() => undefined);
+  if (sessionId) {
+    await fetch(`${AGENT_BASE_URL}/agent/reset`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({ session_id: sessionId }),
+    }).catch(() => undefined);
+  }
 
   await fetch(`${API_BASE_URL}/cart`, {
     method: 'DELETE',
@@ -130,9 +132,12 @@ async function main(): Promise<void> {
     `Running ${selectedIntents.length} dataset intents + ${SYNTHETIC_CASES.length} synthetic cases against ${AGENT_BASE_URL}...`,
   );
 
+  let lastSessionId: string | undefined;
+
   for (const intent of selectedIntents) {
-    await resetAgentState(token);
+    await resetAgentState(token, lastSessionId);
     const exec = await sendChatTurn(token, intent.text, intent.profile);
+    lastSessionId = exec.response.session_id;
     const grade = gradeIntentCase(intent, exec, dataset);
     results.push(grade);
     console.log(
@@ -141,12 +146,13 @@ async function main(): Promise<void> {
   }
 
   for (const syn of SYNTHETIC_CASES) {
-    await resetAgentState(token);
+    await resetAgentState(token, lastSessionId);
     let sessionId: string | undefined;
     const executions: TurnExecution[] = [];
     for (const turn of syn.turns) {
       const exec = await sendChatTurn(token, turn.message, syn.profile, sessionId);
       sessionId = exec.response.session_id;
+      lastSessionId = sessionId;
       executions.push(exec);
     }
     const grade = gradeSyntheticCase(syn, executions, dataset);

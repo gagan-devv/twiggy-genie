@@ -42,7 +42,7 @@ services:
     environment:
       PORT: 3003
       GEMINI_API_KEY: ${GEMINI_API_KEY}
-      GEMMA_MODEL: ${GEMMA_MODEL:-gemma-3-27b-it}
+      GEMMA_MODEL: ${GEMMA_MODEL:-gemma-4-31b-it}
       MCP_URL: http://mcp:3002/mcp
       API_BASE_URL: http://api:3001
       JWT_SECRET: ${JWT_SECRET}
