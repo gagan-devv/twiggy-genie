@@ -1,0 +1,23 @@
+{$VM_DOMAIN::80} {
+  handle_path /api/* {
+    reverse_proxy api:3001
+  }
+
+  handle /auth/* {
+    reverse_proxy api:3001
+  }
+
+  handle /mcp* {
+    reverse_proxy mcp:3002 {
+      flush_interval -1
+    }
+  }
+
+  handle /agent/* {
+    reverse_proxy agent:3003
+  }
+
+  handle {
+    reverse_proxy web:80
+  }
+}
