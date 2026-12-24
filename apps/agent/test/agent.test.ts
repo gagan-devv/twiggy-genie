@@ -11,6 +11,7 @@ import {
   SessionStore,
   validateAndGuardToolCall,
 } from '../src/index.js';
+import { isExplicitCancellation, isExplicitConfirmation } from '../src/constraints.js';
 import type { LlmClientLike, McpClientLike, McpToolDefinition } from '../src/types.js';
 
 const BASE_PROFILE: UserProfile = {
@@ -378,5 +379,66 @@ describe('runAgentTurn & HTTP /agent/chat', () => {
     expect(res.status).toBe(200);
     const json = (await res.json()) as { state: { phase: string } };
     expect(json.state.phase).toBe('clarifying');
+  });
+
+  it('passes max_eta_minutes & veg_only to search_restaurants, blocks auto high-value confirm, and recognizes Hinglish confirm/cancel', () => {
+    const store = new SessionStore();
+    const session = store.getOrCreate(BASE_PROFILE.user_id, 's-eta', BASE_PROFILE);
+    session.constraints.max_eta = 30;
+
+    const searchRes = validateAndGuardToolCall(
+      'search_restaurants',
+      {},
+      { session, turnHasExplicitConfirmation: false },
+    );
+    expect(searchRes.ok).toBe(true);
+    if (searchRes.ok) {
+      expect(searchRes.args.max_eta_minutes).toBe(30);
+      expect(searchRes.args.veg_only).toBe(true);
+    }
+
+    session.pendingConfirmation = {
+      confirmation_id: '11111111-1111-4111-8111-111111111111',
+      cart_hash: 'abc',
+      restaurant_id: 'R001',
+      restaurant_name: 'Test',
+      items: [],
+      subtotal_inr: 2200,
+      delivery_fee_inr: 0,
+      taxes_inr: 110,
+      total_inr: 2310,
+      eta_minutes: 25,
+      delivery_address: 'Indiranagar',
+      requires_reconfirmation: true,
+      high_value_threshold_inr: 2000,
+      expires_at: new Date(Date.now() + 60_000).toISOString(),
+    };
+
+    const blockedHigh = validateAndGuardToolCall(
+      'place_order',
+      { confirmation_id: '11111111-1111-4111-8111-111111111111' },
+      { session, turnHasExplicitConfirmation: true, turnHasExplicitHighValueConfirmation: false },
+    );
+    expect(blockedHigh.ok).toBe(false);
+    if (!blockedHigh.ok) {
+      expect(blockedHigh.error_code).toBe('HIGH_VALUE_RECONFIRM_REQUIRED');
+    }
+
+    const allowedHigh = validateAndGuardToolCall(
+      'place_order',
+      { confirmation_id: '11111111-1111-4111-8111-111111111111' },
+      { session, turnHasExplicitConfirmation: true, turnHasExplicitHighValueConfirmation: true },
+    );
+    expect(allowedHigh.ok).toBe(true);
+    if (allowedHigh.ok) {
+      expect(allowedHigh.args.confirm_high_value).toBe(true);
+    }
+
+    expect(isExplicitConfirmation('haan')).toBe(true);
+    expect(isExplicitConfirmation('haan ji')).toBe(true);
+    expect(isExplicitConfirmation('theek hai')).toBe(true);
+    expect(isExplicitConfirmation('kar do')).toBe(true);
+    expect(isExplicitCancellation('nahi')).toBe(true);
+    expect(isExplicitCancellation('mat karo')).toBe(true);
   });
 });
