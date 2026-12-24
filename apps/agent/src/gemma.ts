@@ -122,9 +122,14 @@ export function createGemmaClient(options?: {
       const completionTokens = usageMeta?.candidatesTokenCount ?? 0;
       const totalTokens = usageMeta?.totalTokenCount ?? promptTokens + completionTokens;
 
+      const rawParts = response.candidates?.[0]?.content?.parts as
+        | Array<Record<string, unknown>>
+        | undefined;
+
       return {
         text: response.text ?? undefined,
         functionCalls,
+        ...(rawParts ? { rawParts } : {}),
         usage: {
           prompt_tokens: promptTokens,
           completion_tokens: completionTokens,

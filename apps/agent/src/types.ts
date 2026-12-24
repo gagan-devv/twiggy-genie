@@ -130,6 +130,7 @@ export interface LlmTurnInput {
 export interface LlmTurnOutput {
   text?: string;
   functionCalls: LlmFunctionCall[];
+  rawParts?: Array<Record<string, unknown>>;
   usage: TokenUsage;
 }
 

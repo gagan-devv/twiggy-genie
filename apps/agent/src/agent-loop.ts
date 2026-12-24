@@ -247,10 +247,10 @@ export async function runAgentTurn(params: {
       break;
     }
 
-    // Append model function calls to conversation
+    // Append model function calls to conversation (preserving thought_signature when present)
     contents.push({
       role: 'model',
-      parts: llmOut.functionCalls.map((fc) => ({ functionCall: fc })),
+      parts: (llmOut.rawParts ?? llmOut.functionCalls.map((fc) => ({ functionCall: fc }))) as LlmTurnInput['contents'][number]['parts'],
     });
 
     const responseParts: Array<{
