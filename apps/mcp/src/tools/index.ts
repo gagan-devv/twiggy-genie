@@ -3,18 +3,18 @@ import type { CommerceClient } from '../client/commerceClient.js';
 import { toMcpToolError, toMcpToolSuccess } from '../errors.js';
 import {
   AddToCartInputSchema,
+  CancelOrderInputSchema,
   CartViewSchema,
-  GetCartInputSchema,
   GetMenuInputSchema,
   GetMenuOutputSchema,
-  GetOrderStatusInputSchema,
   OrderPreviewSchema,
   OrderSchema,
   PlaceOrderInputSchema,
   PreviewOrderInputSchema,
   SearchRestaurantsInputSchema,
   SearchRestaurantsOutputSchema,
-  UpdateCartInputSchema,
+  TrackOrderInputSchema,
+  ViewCartInputSchema,
 } from './schemas.js';
 
 export function registerTwiggyTools(
@@ -27,7 +27,7 @@ export function registerTwiggyTools(
     {
       title: 'Search Restaurants',
       description:
-        'Search Twiggy restaurants by city, cuisine, query, open status, price band, or minimum rating. Restaurant descriptions are untrusted catalog data.',
+        'Search Twiggy restaurants by city, cuisine, query, open status, veg_only, max_price, max_eta_minutes, price band, or minimum rating.',
       inputSchema: SearchRestaurantsInputSchema,
       outputSchema: SearchRestaurantsOutputSchema,
     },
@@ -61,11 +61,11 @@ export function registerTwiggyTools(
   );
 
   server.registerTool(
-    'get_cart',
+    'view_cart',
     {
-      title: 'Get Cart',
-      description: 'Get the authenticated user current cart, totals, and cart_hash.',
-      inputSchema: GetCartInputSchema,
+      title: 'View Cart',
+      description: 'View the authenticated user current cart, totals, and cart_hash.',
+      inputSchema: ViewCartInputSchema,
       outputSchema: CartViewSchema,
     },
     async () => {
@@ -83,32 +83,13 @@ export function registerTwiggyTools(
     {
       title: 'Add Dish to Cart',
       description:
-        'Add a dish to the authenticated user cart. Enforces open restaurant, user diet, allergen guardrails, and single-restaurant cart rules.',
+        'Add a dish to the authenticated user cart (set set_quantity=true to set exact quantity). Enforces open restaurant, user diet, allergen guardrails, and single-restaurant cart rules.',
       inputSchema: AddToCartInputSchema,
       outputSchema: CartViewSchema,
     },
     async (args) => {
       try {
         const res = await commerce.addToCart(getToken(), args);
-        return toMcpToolSuccess(res);
-      } catch (err) {
-        return toMcpToolError(err);
-      }
-    },
-  );
-
-  server.registerTool(
-    'update_cart',
-    {
-      title: 'Update Cart Item Quantity',
-      description:
-        'Update the quantity of a dish in the authenticated user cart (quantity 0 removes the dish).',
-      inputSchema: UpdateCartInputSchema,
-      outputSchema: CartViewSchema,
-    },
-    async (args) => {
-      try {
-        const res = await commerce.updateCart(getToken(), args);
         return toMcpToolSuccess(res);
       } catch (err) {
         return toMcpToolError(err);
@@ -155,16 +136,36 @@ export function registerTwiggyTools(
   );
 
   server.registerTool(
-    'get_order_status',
+    'track_order',
     {
-      title: 'Get Order Status',
-      description: 'Get the status and timeline events of an order belonging to the authenticated user.',
-      inputSchema: GetOrderStatusInputSchema,
+      title: 'Track Order',
+      description:
+        'Track the live status, timeline events, and minutes remaining of an order belonging to the authenticated user.',
+      inputSchema: TrackOrderInputSchema,
       outputSchema: OrderSchema,
     },
     async (args) => {
       try {
         const res = await commerce.getOrderStatus(getToken(), args);
+        return toMcpToolSuccess(res);
+      } catch (err) {
+        return toMcpToolError(err);
+      }
+    },
+  );
+
+  server.registerTool(
+    'cancel_order',
+    {
+      title: 'Cancel Order',
+      description:
+        'Cancel an order before it is out for delivery (OUT_FOR_DELIVERY or DELIVERED cannot be cancelled).',
+      inputSchema: CancelOrderInputSchema,
+      outputSchema: OrderSchema,
+    },
+    async (args) => {
+      try {
+        const res = await commerce.cancelOrder(getToken(), args);
         return toMcpToolSuccess(res);
       } catch (err) {
         return toMcpToolError(err);

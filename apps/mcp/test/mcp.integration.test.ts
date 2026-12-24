@@ -9,17 +9,18 @@ import {
   HIGH_VALUE_THRESHOLD_INR,
   signJwt,
   type AddToCartInput,
+  type CancelOrderInput,
   type CartItemView,
   type CartView,
   type Dish,
   type GetMenuInput,
-  type GetOrderStatusInput,
   type Order,
   type OrderPreview,
   type PlaceOrderInput,
   type PreviewOrderInput,
   type Restaurant,
   type SearchRestaurantsInput,
+  type TrackOrderInput,
   type UpdateCartInput,
   type UserProfile,
 } from '@twiggy/shared';
@@ -38,7 +39,6 @@ const RESTAURANTS: Restaurant[] = [
     name: 'Chaat Hub 1',
     city: 'Bengaluru',
     cuisine: 'South Indian',
-    description: 'South Indian favourites in Bengaluru, cooked fresh.',
     lat: 13.04221,
     lng: 77.61355,
     rating: 4.7,
@@ -51,7 +51,6 @@ const RESTAURANTS: Restaurant[] = [
     name: 'Closed Kitchen',
     city: 'Bengaluru',
     cuisine: 'North Indian',
-    description: 'Currently closed for the night.',
     lat: 12.9716,
     lng: 77.5946,
     rating: 4.2,
@@ -381,7 +380,8 @@ class InMemoryCommerceClient implements CommerceClient {
       cart.items.clear();
     }
     cart.restaurantId = dish.restaurant_id;
-    cart.items.set(dish.id, (cart.items.get(dish.id) ?? 0) + input.quantity);
+    const nextQty = input.set_quantity ? input.quantity : (cart.items.get(dish.id) ?? 0) + input.quantity;
+    cart.items.set(dish.id, nextQty);
     this.carts.set(userId, cart);
 
     return this.buildCartView(userId);
@@ -524,7 +524,7 @@ class InMemoryCommerceClient implements CommerceClient {
       restaurant_id: cartView.restaurant_id!,
       restaurant_name: cartView.restaurant_name!,
       confirmation_id: conf.id,
-      status: 'confirmed',
+      status: 'PLACED',
       items: cartView.items,
       subtotal_inr: cartView.subtotal_inr,
       delivery_fee_inr: cartView.delivery_fee_inr,
@@ -535,8 +535,8 @@ class InMemoryCommerceClient implements CommerceClient {
       events: [
         {
           id: randomUUID(),
-          status: 'confirmed',
-          message: 'Order confirmed',
+          status: 'PLACED',
+          message: 'Order placed',
           created_at: now,
         },
       ],
@@ -550,7 +550,7 @@ class InMemoryCommerceClient implements CommerceClient {
 
   async getOrderStatus(
     token: string,
-    input: GetOrderStatusInput,
+    input: TrackOrderInput,
   ): Promise<Order> {
     const userId = this.userIdFromToken(token);
     const order = this.orders.get(input.order_id);
@@ -561,6 +561,19 @@ class InMemoryCommerceClient implements CommerceClient {
         404,
       );
     }
+    return order;
+  }
+
+  async cancelOrder(token: string, input: CancelOrderInput): Promise<Order> {
+    const userId = this.userIdFromToken(token);
+    const order = this.orders.get(input.order_id);
+    if (!order || order.user_id !== userId) {
+      throw new CommerceClientError(ERROR_CODES.NOT_FOUND, 'Order not found', 404);
+    }
+    if (order.status === 'CANCELLED') {
+      throw new CommerceClientError(ERROR_CODES.ORDER_CANNOT_CANCEL, 'Order is already cancelled', 409);
+    }
+    order.status = 'CANCELLED';
     return order;
   }
 }
@@ -671,17 +684,17 @@ describe('Twiggy MCP Server integration', () => {
       const names = tools.map((t) => t.name).sort();
       expect(names).toEqual([
         'add_to_cart',
-        'get_cart',
+        'cancel_order',
         'get_menu',
-        'get_order_status',
         'place_order',
         'preview_order',
         'search_restaurants',
-        'update_cart',
+        'track_order',
+        'view_cart',
       ]);
 
       const invalidCall = await client.callTool({
-        name: 'update_cart',
+        name: 'add_to_cart',
         arguments: { dish_id: 'D0001', quantity: -1 },
       });
       expect(invalidCall.isError).toBe(true);
@@ -754,7 +767,7 @@ describe('Twiggy MCP Server integration', () => {
       });
 
       const cartB = await connB.client.callTool({
-        name: 'get_cart',
+        name: 'view_cart',
         arguments: {},
       });
       expect(cartB.isError).toBeFalsy();
@@ -789,7 +802,7 @@ describe('Twiggy MCP Server integration', () => {
 
       // User B cannot read User A's order status
       const stealStatus = await connB.client.callTool({
-        name: 'get_order_status',
+        name: 'track_order',
         arguments: { order_id: orderIdA },
       });
       expect(
@@ -838,8 +851,8 @@ describe('Twiggy MCP Server integration', () => {
 
       // Modify cart -> stale confirmation_id fails with CART_MODIFIED
       await client.callTool({
-        name: 'update_cart',
-        arguments: { dish_id: 'D0001', quantity: 2 },
+        name: 'add_to_cart',
+        arguments: { dish_id: 'D0001', quantity: 2, set_quantity: true },
       });
       const staleOrder = await client.callTool({
         name: 'place_order',
@@ -887,10 +900,23 @@ describe('Twiggy MCP Server integration', () => {
       const orderId = (placed.structuredContent as Order).id;
 
       const statusRes = await client.callTool({
-        name: 'get_order_status',
+        name: 'track_order',
         arguments: { order_id: orderId },
       });
-      expect((statusRes.structuredContent as Order).status).toBe('confirmed');
+      expect((statusRes.structuredContent as Order).status).toBe('PLACED');
+
+      const cancelRes = await client.callTool({
+        name: 'cancel_order',
+        arguments: { order_id: orderId, reason: 'Testing cancel' },
+      });
+      expect(cancelRes.isError).toBeFalsy();
+      expect((cancelRes.structuredContent as Order).status).toBe('CANCELLED');
+
+      const secondCancel = await client.callTool({
+        name: 'cancel_order',
+        arguments: { order_id: orderId },
+      });
+      expect(secondCancel.isError).toBe(true);
 
       const replayOrder = await client.callTool({
         name: 'place_order',
@@ -990,7 +1016,7 @@ describe('Twiggy MCP Server integration', () => {
       });
       expect(confirmedPlace.isError).toBeFalsy();
       expect((confirmedPlace.structuredContent as Order).status).toBe(
-        'confirmed',
+        'PLACED',
       );
     } finally {
       await transport.terminateSession().catch(() => undefined);

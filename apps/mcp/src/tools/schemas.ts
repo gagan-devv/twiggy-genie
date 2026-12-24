@@ -1,17 +1,17 @@
 import { z } from 'zod';
 import {
   AddToCartInputSchema,
+  CancelOrderInputSchema,
   CartViewSchema,
   DishSchema,
   GetMenuInputSchema,
-  GetOrderStatusInputSchema,
   OrderPreviewSchema,
   OrderSchema,
   PlaceOrderInputSchema,
   PreviewOrderInputSchema,
   RestaurantSchema,
   SearchRestaurantsInputSchema,
-  UpdateCartInputSchema,
+  TrackOrderInputSchema,
 } from '@twiggy/shared';
 
 export const SearchRestaurantsOutputSchema = z.object({
@@ -24,17 +24,17 @@ export const GetMenuOutputSchema = z.object({
   dishes: z.array(DishSchema),
 });
 
-export const GetCartInputSchema = z.object({});
+export const ViewCartInputSchema = z.object({});
 
 export {
   SearchRestaurantsInputSchema,
   GetMenuInputSchema,
   CartViewSchema,
   AddToCartInputSchema,
-  UpdateCartInputSchema,
   PreviewOrderInputSchema,
   OrderPreviewSchema,
   PlaceOrderInputSchema,
   OrderSchema,
-  GetOrderStatusInputSchema,
+  TrackOrderInputSchema,
+  CancelOrderInputSchema,
 };

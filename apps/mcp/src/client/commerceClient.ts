@@ -1,15 +1,16 @@
 import {
   type AddToCartInput,
+  type CancelOrderInput,
   type CartView,
   type Dish,
   type GetMenuInput,
-  type GetOrderStatusInput,
   type Order,
   type OrderPreview,
   type PlaceOrderInput,
   type PreviewOrderInput,
   type Restaurant,
   type SearchRestaurantsInput,
+  type TrackOrderInput,
   type UpdateCartInput,
 } from '@twiggy/shared';
 import { CommerceClientError } from '../errors.js';
@@ -28,7 +29,8 @@ export interface CommerceClient {
   updateCart(token: string, input: UpdateCartInput): Promise<CartView>;
   previewOrder(token: string, input: PreviewOrderInput): Promise<OrderPreview>;
   placeOrder(token: string, input: PlaceOrderInput): Promise<Order>;
-  getOrderStatus(token: string, input: GetOrderStatusInput): Promise<Order>;
+  getOrderStatus(token: string, input: TrackOrderInput): Promise<Order>;
+  cancelOrder(token: string, input: CancelOrderInput): Promise<Order>;
 }
 
 export class HttpCommerceClient implements CommerceClient {
@@ -93,6 +95,11 @@ export class HttpCommerceClient implements CommerceClient {
     if (input.cuisine !== undefined) params.set('cuisine', input.cuisine);
     if (input.query !== undefined) params.set('query', input.query);
     if (input.is_open !== undefined) params.set('is_open', String(input.is_open));
+    if (input.veg_only !== undefined) params.set('veg_only', String(input.veg_only));
+    if (input.max_price !== undefined) params.set('max_price', String(input.max_price));
+    if (input.max_eta_minutes !== undefined) {
+      params.set('max_eta_minutes', String(input.max_eta_minutes));
+    }
     if (input.max_price_band !== undefined) {
       params.set('max_price_band', String(input.max_price_band));
     }
@@ -174,11 +181,25 @@ export class HttpCommerceClient implements CommerceClient {
 
   async getOrderStatus(
     token: string,
-    input: GetOrderStatusInput,
+    input: TrackOrderInput,
   ): Promise<Order> {
     return this.request(
       `/orders/${encodeURIComponent(input.order_id)}`,
       token,
+    );
+  }
+
+  async cancelOrder(
+    token: string,
+    input: CancelOrderInput,
+  ): Promise<Order> {
+    return this.request(
+      `/orders/${encodeURIComponent(input.order_id)}/cancel`,
+      token,
+      {
+        method: 'POST',
+        body: JSON.stringify(input.reason ? { reason: input.reason } : {}),
+      },
     );
   }
 }
