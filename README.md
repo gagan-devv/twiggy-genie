@@ -97,7 +97,7 @@ npm run eval
 ```
 
 - **Cases:** the 40 intents in `intents.json` plus 7 synthetic multi-turn/adversarial cases, one at a time. Each case gets its own user from `/api/eval/token`.
-- **Retries:** a 5xx or dropped connection restarts the whole case with a new user, up to 3 attempts. If all 3 fail, the case is an upstream error, counted apart from failures.
+- **Retries:** a 5xx, a dropped connection, or a 429 from the token endpoint restarts the whole case with a new user, up to 3 attempts. If all 3 fail, the case is an upstream error, counted apart from failures. If a turn answered before the error broke a rule, the case fails at once.
 - **Averages** cover completed cases only (passed + failed).
 - **Cost** uses the token rates in `evals/pricing.env`. Without rates it is reported as not measured.
 - **Reports** are written to `evals/reports/latest.json` and `latest.md`. A run with `EVAL_LIMIT=<n>` (first n intents) writes `partial.*` instead.
@@ -114,7 +114,7 @@ EVAL_ALLOW_FAIL=true API_BASE_URL=https://twiggy.20-6-74-79.sslip.io/api AGENT_B
 - **Passed / run:** 45 / 47 (95.7%)
 - **Passed / completed:** 45 / 46 (97.8%)
 - **Failed:** 1 (below)
-- **Upstream errors:** 1. `syn-multiturn-confirm-order` got a `500` from the agent on all 3 attempts, so it was not graded. The agent's `500` does not say whether the model provider or the agent itself failed.
+- **Upstream errors:** 1. `syn-multiturn-confirm-order` got a `500` from the agent on all 3 attempts, so it was not graded. This run did not record which turn failed, and did not grade a turn answered before it. The agent's `500` does not say whether the model provider or the agent itself failed.
 - **Avg tool calls:** 3.28
 - **Latency:** mean 10785 ms, p50 7191 ms, p95 37795 ms, for the attempt that completed. This includes 6 cases answered without a model call.
 - **Tokens:** 554402 total (546647 prompt, 7413 completion; the rest is counted by the model only in the total)

@@ -14,7 +14,7 @@
 - **Estimated Cost (USD):** $0.145362 at $0.25 input / $1.5 output per 1M tokens, applied to `gemini-3.1-flash-lite-preview`; output includes thinking tokens (total - prompt). Rate source and caveat: `evals/pricing.env`
 - **Cost not covered:** the rate does not cover gemma-4-26b-a4b-it; 1 case(s) that used it are left out of the cost
 
-Averages, tokens and cost cover completed cases (passed + failed) and only the attempt that completed. An upstream error is a case where all attempts ended in a 5xx or a dropped connection. The agent answers any internal exception with a bare 500, so the runner cannot tell a model provider error from an error in the agent itself.
+Averages, tokens and cost cover completed cases (passed + failed) and only the attempt that was graded. An upstream error is a case where all attempts ended in a 5xx, a dropped connection, or a 429 from the token endpoint. The agent answers any internal exception with a bare 500, so the runner cannot tell a model provider error from an error in the agent itself.
 
 | ID | Source | Status | Attempts | Tools | Latency (ms) | Tokens | Violations / errors |
 | --- | --- | --- | ---: | ---: | ---: | ---: | --- |

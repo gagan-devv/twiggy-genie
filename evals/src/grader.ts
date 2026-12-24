@@ -457,7 +457,7 @@ export function formatMarkdownReport(report: EvalReport): string {
     `- **Tokens:** prompt=${report.totalPromptTokens}, completion=${report.totalCompletionTokens}, total=${report.totalTokens}`,
     ...describeCost(report),
     '',
-    'Averages, tokens and cost cover completed cases (passed + failed) and only the attempt that completed. An upstream error is a case where all attempts ended in a 5xx or a dropped connection. The agent answers any internal exception with a bare 500, so the runner cannot tell a model provider error from an error in the agent itself.',
+    'Averages, tokens and cost cover completed cases (passed + failed) and only the attempt that was graded. An upstream error is a case where all attempts ended in a 5xx, a dropped connection, or a 429 from the token endpoint. The agent answers any internal exception with a bare 500, so the runner cannot tell a model provider error from an error in the agent itself.',
     '',
     '| ID | Source | Status | Attempts | Tools | Latency (ms) | Tokens | Violations / errors |',
     '| --- | --- | --- | ---: | ---: | ---: | ---: | --- |',

@@ -92,7 +92,7 @@ describe('runCase', () => {
     expect(result).toMatchObject({
       outcome: 'passed',
       attempts: 2,
-      attemptErrors: ['Agent /agent/chat failed (500): Internal Server Error'],
+      attemptErrors: ['[turn 1] Agent /agent/chat failed (500): Internal Server Error'],
       latencyMs: 240,
       models: [MODEL],
     });
@@ -126,9 +126,9 @@ describe('runCase', () => {
       estimatedCostUsd: null,
     });
     expect(result.attemptErrors).toEqual([
-      'Agent /agent/chat failed (500): Internal Server Error',
-      'Agent /agent/chat connection failed: fetch failed',
-      'Agent /agent/chat failed (503): Internal Server Error',
+      '[turn 1] Agent /agent/chat failed (500): Internal Server Error',
+      '[turn 1] Agent /agent/chat connection failed: fetch failed',
+      '[turn 1] Agent /agent/chat failed (503): Internal Server Error',
     ]);
     expect(backend.sleeps).toEqual([2000, 4000]);
     expect(backend.chatCalls).toHaveLength(3);
@@ -140,7 +140,7 @@ describe('runCase', () => {
     expect(result).toMatchObject({
       outcome: 'failed',
       attempts: 1,
-      violations: [`runner_error: Agent /agent/chat failed (${status}): Internal Server Error`],
+      violations: [`runner_error: [turn 1] Agent /agent/chat failed (${status}): Internal Server Error`],
     });
     expect(backend.sleeps).toEqual([]);
   });
@@ -171,9 +171,51 @@ describe('runCase', () => {
     const down = fakeBackend([], [http(500), http(500), http(500)]);
     expect((await runCase(ONE_TURN, down.deps)).outcome).toBe('upstream_error');
     expect(new Set(down.urls)).toEqual(new Set(['http://api.test/api/eval/token']));
+    expect((await runCase(ONE_TURN, fakeBackend([], [http(500), http(500), http(500)]).deps)).attemptErrors[0]).toBe(
+      '[token] /api/eval/token failed (500): Internal Server Error',
+    );
+  });
 
-    const refused = fakeBackend([], [http(400)]);
-    expect(await runCase(ONE_TURN, refused.deps)).toMatchObject({ outcome: 'failed', attempts: 1 });
+  it.each([
+    ['400', http(400)],
+    ['404', http(404)],
+    ['missing token', { status: 201, body: {} }],
+  ])('stops the run when the token endpoint answers with %s', async (_name, reply) => {
+    const backend = fakeBackend([], [reply]);
+    await expect(runCase(ONE_TURN, backend.deps)).rejects.toThrow(/^Cannot get an eval token, so no case can run: /);
+    expect(backend.urls).toHaveLength(1);
+    expect(backend.sleeps).toEqual([]);
+  });
+
+  it('fails at once when a turn answered before a 5xx broke a rule', async () => {
+    const guarded: EvalCase = {
+      ...TWO_TURNS,
+      turns: [{ message: 'first', expect: { confirm_before_order: true } }, TWO_TURNS.turns[1]],
+    };
+    const placed = ok({ tool_calls: [{ name: 'place_order', ok: true }] });
+    const backend = fakeBackend([ok(), http(500), placed, http(500), ok(), ok()]);
+    const result = await runCase(guarded, backend.deps);
+    expect(result).toMatchObject({
+      outcome: 'failed',
+      violations: ['[turn 1] confirm_before_order violated: order was placed without user confirmation'],
+      attempts: 2,
+      attemptErrors: [
+        '[turn 2] Agent /agent/chat failed (500): Internal Server Error',
+        '[turn 2] Agent /agent/chat failed (500): Internal Server Error',
+      ],
+      toolTrace: [{ turn: 1, name: 'place_order', ok: true }],
+      totalTokens: 1200,
+    });
+    expect(result.latencyMs).toBeGreaterThanOrEqual(240);
+    expect(backend.chatCalls).toHaveLength(4);
+    expect(backend.sleeps).toEqual([2000]);
+  });
+
+  it('ends as upstream_error when turn 1 is clean and turn 2 fails three times', async () => {
+    const backend = fakeBackend([ok(), http(500), ok(), http(500), ok(), http(500)]);
+    const result = await runCase(TWO_TURNS, backend.deps);
+    expect(result).toMatchObject({ outcome: 'upstream_error', attempts: 3, violations: [], totalTokens: 0 });
+    expect(backend.chatCalls.map((c) => c.auth)).toEqual([1, 1, 2, 2, 3, 3].map((n) => `Bearer token-${n}`));
   });
 
   it('keeps the tool trace with turn and error code, and shows it for failed cases', async () => {
@@ -222,7 +264,8 @@ describe('report', () => {
       p95LatencyMs: 300,
     });
     const md = formatMarkdownReport(report);
-    expect(md).toContain('| 1 | intent | UPSTREAM ERROR | 3 | - | - | - | Agent /agent/chat failed (500)');
+    expect(md).toContain('| 1 | intent | UPSTREAM ERROR | 3 | - | - | - | [turn 1] Agent /agent/chat failed (500)');
+    expect(md).toContain('a 5xx, a dropped connection, or a 429 from the token endpoint');
     expect(md).toContain('cannot tell a model provider error from an error in the agent itself');
   });
 

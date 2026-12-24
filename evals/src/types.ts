@@ -148,7 +148,7 @@ export interface Pricing {
   outputUsdPer1M: number;
 }
 
-/** upstream_error: every attempt ended in a 5xx or a dropped connection, so nothing was graded. */
+/** upstream_error: every attempt ended in a 5xx, a dropped connection, or a 429 from the token endpoint. */
 export type CaseOutcome = 'passed' | 'failed' | 'upstream_error';
 
 export interface CaseGradeResult {
