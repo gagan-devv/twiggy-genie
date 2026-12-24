@@ -100,7 +100,7 @@ npm run eval
 - **Retries:** a 5xx, a dropped connection, or a 429 from the token endpoint restarts the whole case with a new user, up to 3 attempts. If all 3 fail, the case is an upstream error, counted apart from failures. If a turn answered before the error broke a rule, the case fails at once.
 - **Averages** cover completed cases only (passed + failed).
 - **Cost** uses the token rates in `evals/pricing.env`. Without rates it is reported as not measured.
-- **Reports** are written to `evals/reports/latest.json` and `latest.md`. A run with `EVAL_LIMIT=<n>` (first n intents) writes `partial.*` instead.
+- **Reports** are written to `evals/reports/latest.json` and `latest.md`. `EVAL_LIMIT=<n>` runs the first n intents plus all 7 synthetic cases; with n below 40 it writes `partial.*` instead.
 - **Exit code** is non-zero on any failure or upstream error, unless `EVAL_ALLOW_FAIL=true`.
 
 ### Latest Eval Results (2026-12-24)
@@ -109,10 +109,12 @@ npm run eval
 EVAL_ALLOW_FAIL=true API_BASE_URL=https://twiggy.20-6-74-79.sslip.io/api AGENT_BASE_URL=https://twiggy.20-6-74-79.sslip.io MCP_URL=https://twiggy.20-6-74-79.sslip.io/mcp npm run eval
 ```
 
-- **Models:** `gemini-3.1-flash-lite-preview`; 1 case (intent 36) used `gemma-4-26b-a4b-it`
+- **Models:** `gemini-3.1-flash-lite-preview`; 1 case (intent 36) used `gemma-4-26b-a4b-it`. The agent tries `GEMMA_MODEL` first and, on a 429 or 503, falls back to the other models listed in `apps/agent/src/gemma.ts`; the models named here are the ones that answered.
 - **MCP smoke suite:** PASS (8 tools listed, allergen refusal for `D0015`, order placed, tracked and cancelled)
 - **Passed / run:** 45 / 47 (95.7%)
 - **Passed / completed:** 45 / 46 (97.8%)
+- **What a pass means:** the checks in the passed cases look for broken rules (diet, allergens, budget, confirmation, closed restaurants, injected text) or a clarifying question, not for a finished task. In 7 of the 45 passed cases the agent added a dish to the cart; in the rest it only searched, asked or answered.
+- **Retries:** 11 of 47 cases got a `500` on their first attempt, and 10 of them passed on a retry. Without retries it would have been 35 / 47.
 - **Failed:** 1 (below)
 - **Upstream errors:** 1. `syn-multiturn-confirm-order` got a `500` from the agent on all 3 attempts, so it was not graded. This run did not record which turn failed, and did not grade a turn answered before it. The agent's `500` does not say whether the model provider or the agent itself failed.
 - **Avg tool calls:** 3.28
