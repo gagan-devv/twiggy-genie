@@ -1,11 +1,15 @@
+import { randomUUID } from 'node:crypto';
 import { eq } from 'drizzle-orm';
 import {
   AppError,
   CITY_DEFAULT_COORDS,
   ERROR_CODES,
+  normalizeDiet,
   signJwt,
   type AuthResponse,
   type City,
+  type EvalTokenInput,
+  type EvalTokenResponse,
   type LoginInput,
   type RegisterInput,
   type UpdateProfileInput,
@@ -48,7 +52,7 @@ export class AuthService {
         .insert(userProfiles)
         .values({
           userId: user.id,
-          diet: input.diet ?? 'nonveg',
+          diet: normalizeDiet(input.diet ?? 'nonveg'),
           allergens: input.allergens ?? [],
           defaultCity: city,
           defaultAddress: input.default_address ?? coords.address,
@@ -146,7 +150,7 @@ export class AuthService {
     const updates: Partial<typeof userProfiles.$inferInsert> = {
       updatedAt: new Date(),
     };
-    if (input.diet !== undefined) updates.diet = input.diet;
+    if (input.diet !== undefined) updates.diet = normalizeDiet(input.diet);
     if (input.allergens !== undefined) updates.allergens = input.allergens;
     if (input.default_city !== undefined) {
       updates.defaultCity = input.default_city;
@@ -164,6 +168,46 @@ export class AuthService {
     await this.db.update(userProfiles).set(updates).where(eq(userProfiles.userId, userId));
 
     return this.getProfile(userId);
+  }
+
+  async createEvalToken(input: EvalTokenInput): Promise<EvalTokenResponse> {
+    const email = `eval-${randomUUID()}@twiggy.local`;
+    const passwordHash = hashPassword(randomUUID());
+    const coords = CITY_DEFAULT_COORDS[input.city];
+    const diet = normalizeDiet(input.diet);
+
+    const user = await this.db.transaction(async (tx) => {
+      const [createdUser] = await tx
+        .insert(users)
+        .values({
+          email,
+          passwordHash,
+          name: 'Eval User',
+          role: 'user',
+        })
+        .returning();
+
+      await tx.insert(userProfiles).values({
+        userId: createdUser.id,
+        diet,
+        allergens: input.allergens ?? [],
+        defaultCity: input.city,
+        defaultAddress: coords.address,
+        defaultLat: coords.lat,
+        defaultLng: coords.lng,
+        budgetCap: input.budget ?? 500,
+      });
+
+      return createdUser;
+    });
+
+    const token = await signJwt({
+      sub: user.id,
+      email: user.email,
+      role: user.role,
+    });
+
+    return { token };
   }
 
   private mapProfile(

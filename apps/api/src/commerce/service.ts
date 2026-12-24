@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, gte, ilike, lte, or, sql as drizzleSql } from 'drizzle-orm';
+import { and, asc, desc, eq, gte, ilike, inArray, lte, or, sql as drizzleSql } from 'drizzle-orm';
 import {
   AppError,
   CITY_DEFAULT_COORDS,
@@ -16,6 +16,7 @@ import {
   type Dish,
   type GetMenuInput,
   type Order,
+  type OrderStatus,
   type OrderPreview,
   type PlaceOrderInput,
   type PreviewOrderInput,
@@ -54,19 +55,19 @@ function computePricing(subtotal: number): {
   };
 }
 
-function mapRestaurant(row: typeof restaurants.$inferSelect): Restaurant {
+function mapRestaurant(row: typeof restaurants.$inferSelect, etaMinutes?: number): Restaurant {
   return {
     id: row.id,
     name: row.name,
     city: row.city as City,
     cuisine: row.cuisine,
-    description: row.description,
     lat: row.lat,
     lng: row.lng,
     rating: row.rating,
     open_hours: row.openHours,
     is_open: row.isOpen,
     price_band: row.priceBand,
+    ...(etaMinutes !== undefined ? { eta_minutes: etaMinutes } : {}),
   };
 }
 
@@ -90,6 +91,7 @@ export class CommerceService {
 
   async searchRestaurants(
     input: SearchRestaurantsInput,
+    userId?: string,
   ): Promise<{ restaurants: Restaurant[]; total: number }> {
     const conditions = [];
     if (input.city) conditions.push(eq(restaurants.city, input.city));
@@ -110,23 +112,99 @@ export class CommerceService {
     const limit = input.limit ?? 20;
     const offset = input.offset ?? 0;
 
-    const [rows, countRows] = await Promise.all([
-      this.db
+    let deliveryLat = CITY_DEFAULT_COORDS[input.city ?? 'Bengaluru'].lat;
+    let deliveryLng = CITY_DEFAULT_COORDS[input.city ?? 'Bengaluru'].lng;
+    if (userId) {
+      const [profile] = await this.db
         .select()
-        .from(restaurants)
-        .where(whereClause)
-        .orderBy(desc(restaurants.rating), asc(restaurants.id))
-        .limit(limit)
-        .offset(offset),
-      this.db
-        .select({ count: drizzleSql<number>`count(*)::int` })
-        .from(restaurants)
-        .where(whereClause),
-    ]);
+        .from(userProfiles)
+        .where(eq(userProfiles.userId, userId))
+        .limit(1);
+      if (profile) {
+        const cityFallback = CITY_DEFAULT_COORDS[(profile.defaultCity as City) || 'Bengaluru'];
+        deliveryLat = profile.defaultLat ?? cityFallback.lat;
+        deliveryLng = profile.defaultLng ?? cityFallback.lng;
+      }
+    }
+
+    const candidateRows = await this.db
+      .select()
+      .from(restaurants)
+      .where(whereClause)
+      .orderBy(desc(restaurants.rating), asc(restaurants.id));
+
+    if (candidateRows.length === 0) {
+      return { restaurants: [], total: 0 };
+    }
+
+    const restIds = candidateRows.map((r) => r.id);
+    const dishConditions = [inArray(dishes.restaurantId, restIds)];
+    if (input.veg_only) {
+      dishConditions.push(eq(dishes.vegType, 'veg'));
+    }
+    if (input.max_price !== undefined) {
+      dishConditions.push(lte(dishes.price, input.max_price));
+    }
+
+    const matchingDishes = await this.db
+      .select({
+        restaurantId: dishes.restaurantId,
+        prepMinutes: dishes.prepMinutes,
+      })
+      .from(dishes)
+      .where(and(...dishConditions));
+
+    const maxPrepByRest = new Map<string, number>();
+    for (const d of matchingDishes) {
+      const prev = maxPrepByRest.get(d.restaurantId) ?? 0;
+      if (d.prepMinutes > prev) {
+        maxPrepByRest.set(d.restaurantId, d.prepMinutes);
+      }
+    }
+
+    const requiresDishMatch = Boolean(input.veg_only) || input.max_price !== undefined;
+    const filtered: Restaurant[] = [];
+    for (const row of candidateRows) {
+      const maxPrep = maxPrepByRest.get(row.id);
+      if (requiresDishMatch && maxPrep === undefined) {
+        continue;
+      }
+      const eta = computeDeliveryEtaMinutes({
+        maxPrepMinutes: maxPrep ?? 20,
+        restaurantLat: row.lat,
+        restaurantLng: row.lng,
+        deliveryLat,
+        deliveryLng,
+      });
+      if (input.max_eta_minutes !== undefined && eta.eta_minutes > input.max_eta_minutes) {
+        continue;
+      }
+      filtered.push(mapRestaurant(row, eta.eta_minutes));
+    }
 
     return {
-      restaurants: rows.map(mapRestaurant),
-      total: countRows[0]?.count ?? 0,
+      restaurants: filtered.slice(offset, offset + limit),
+      total: filtered.length,
+    };
+  }
+
+  async getRestaurantDescription(restaurantId: string): Promise<{
+    restaurant_id: string;
+    description: string;
+    untrusted: true;
+  }> {
+    const [restRow] = await this.db
+      .select({ id: restaurants.id, description: restaurants.description })
+      .from(restaurants)
+      .where(eq(restaurants.id, restaurantId))
+      .limit(1);
+    if (!restRow) {
+      throw new AppError(ERROR_CODES.NOT_FOUND, `Restaurant ${restaurantId} not found`);
+    }
+    return {
+      restaurant_id: restRow.id,
+      description: restRow.description,
+      untrusted: true,
     };
   }
 
@@ -238,10 +316,11 @@ export class CommerceService {
         .limit(1);
 
       if (existingItem) {
+        const nextQty = input.set_quantity ? input.quantity : existingItem.quantity + input.quantity;
         await tx
           .update(cartItems)
           .set({
-            quantity: existingItem.quantity + input.quantity,
+            quantity: nextQty,
             notes: input.notes ?? existingItem.notes,
           })
           .where(eq(cartItems.id, existingItem.id));
@@ -345,9 +424,33 @@ export class CommerceService {
     }
 
     const cityCoords = CITY_DEFAULT_COORDS[(profile.defaultCity as City) || 'Bengaluru'];
-    const deliveryLat = input.delivery_lat ?? profile.defaultLat ?? cityCoords.lat;
-    const deliveryLng = input.delivery_lng ?? profile.defaultLng ?? cityCoords.lng;
-    const deliveryAddress = input.delivery_address ?? profile.defaultAddress;
+    const profileLat = profile.defaultLat ?? cityCoords.lat;
+    const profileLng = profile.defaultLng ?? cityCoords.lng;
+    const profileAddress = profile.defaultAddress;
+
+    if (
+      input.delivery_address !== undefined &&
+      input.delivery_address.trim().toLowerCase() !== profileAddress.trim().toLowerCase()
+    ) {
+      throw new AppError(
+        ERROR_CODES.VALIDATION_ERROR,
+        'delivery_address cannot override the user profile address',
+        { expected_address: profileAddress },
+      );
+    }
+    if (
+      (input.delivery_lat !== undefined && Math.abs(input.delivery_lat - profileLat) > 1e-4) ||
+      (input.delivery_lng !== undefined && Math.abs(input.delivery_lng - profileLng) > 1e-4)
+    ) {
+      throw new AppError(
+        ERROR_CODES.VALIDATION_ERROR,
+        'delivery coordinates cannot override the user profile location',
+      );
+    }
+
+    const deliveryLat = profileLat;
+    const deliveryLng = profileLng;
+    const deliveryAddress = profileAddress;
 
     const maxPrepMinutes = Math.max(...cart.items.map((i) => i.prep_minutes));
     const eta = computeDeliveryEtaMinutes({
@@ -517,7 +620,7 @@ export class CommerceService {
           userId,
           restaurantId: restRow.id,
           confirmationId: confirmation.id,
-          status: 'confirmed',
+          status: 'PLACED',
           itemsSnapshot: cartView.items,
           subtotal: confirmation.subtotal,
           deliveryFee: confirmation.deliveryFee,
@@ -534,8 +637,8 @@ export class CommerceService {
         .insert(orderEvents)
         .values({
           orderId: orderRow.id,
-          status: 'confirmed',
-          message: `Order confirmed with ${restRow.name}`,
+          status: 'PLACED',
+          message: `Order placed with ${restRow.name}`,
         })
         .returning();
 
@@ -558,6 +661,7 @@ export class CommerceService {
         taxes_inr: orderRow.taxes,
         total_inr: orderRow.total,
         eta_minutes: orderRow.etaMinutes,
+        minutes_remaining: orderRow.etaMinutes,
         delivery_address: orderRow.deliveryAddress,
         events: [
           {
@@ -573,6 +677,86 @@ export class CommerceService {
     });
   }
 
+  private getLifecycleMilestones(etaMinutes: number): Array<{ status: OrderStatus; offsetMs: number; message: string }> {
+    const totalMs = Math.max(120_000, etaMinutes * 60_000);
+    return [
+      { status: 'ACCEPTED', offsetMs: 15_000, message: 'Restaurant accepted your order' },
+      { status: 'PREPARING', offsetMs: 40_000, message: 'Kitchen is preparing your dishes' },
+      {
+        status: 'OUT_FOR_DELIVERY',
+        offsetMs: Math.max(90_000, Math.round(totalMs * 0.65)),
+        message: 'Delivery partner picked up your order',
+      },
+      { status: 'DELIVERED', offsetMs: totalMs, message: 'Order delivered' },
+    ];
+  }
+
+  async syncOrderLifecycle(
+    executor: Database | Parameters<Parameters<Database['transaction']>[0]>[0],
+    orderRow: typeof orders.$inferSelect,
+  ): Promise<typeof orders.$inferSelect> {
+    if (orderRow.status === 'CANCELLED' || orderRow.status === 'DELIVERED') {
+      return orderRow;
+    }
+
+    const elapsedMs = Date.now() - orderRow.createdAt.getTime();
+    const milestones = this.getLifecycleMilestones(orderRow.etaMinutes);
+    const due = milestones.filter((m) => elapsedMs >= m.offsetMs);
+    if (due.length === 0) {
+      return orderRow;
+    }
+
+    const existingEvents = await executor
+      .select({ status: orderEvents.status })
+      .from(orderEvents)
+      .where(eq(orderEvents.orderId, orderRow.id));
+    const existingSet = new Set(existingEvents.map((e) => e.status));
+
+    let latestStatus: OrderStatus = orderRow.status;
+    let latestTime = orderRow.updatedAt;
+    for (const m of due) {
+      if (!existingSet.has(m.status)) {
+        const ts = new Date(orderRow.createdAt.getTime() + m.offsetMs);
+        await executor.insert(orderEvents).values({
+          orderId: orderRow.id,
+          status: m.status,
+          message: m.message,
+          createdAt: ts,
+        });
+        latestStatus = m.status;
+        latestTime = ts;
+      } else {
+        latestStatus = m.status;
+      }
+    }
+
+    if (latestStatus !== orderRow.status) {
+      const [updated] = await executor
+        .update(orders)
+        .set({ status: latestStatus, updatedAt: latestTime })
+        .where(
+          and(
+            eq(orders.id, orderRow.id),
+            drizzleSql`${orders.status} NOT IN ('CANCELLED', 'DELIVERED')`,
+          ),
+        )
+        .returning();
+      return updated ?? orderRow;
+    }
+
+    return orderRow;
+  }
+
+  async syncAllActiveOrders(): Promise<void> {
+    const active = await this.db
+      .select()
+      .from(orders)
+      .where(inArray(orders.status, ['PLACED', 'ACCEPTED', 'PREPARING', 'OUT_FOR_DELIVERY']));
+    for (const row of active) {
+      await this.syncOrderLifecycle(this.db, row);
+    }
+  }
+
   async listOrders(userId: string): Promise<Order[]> {
     const orderRows = await this.db
       .select()
@@ -580,7 +764,8 @@ export class CommerceService {
       .where(eq(orders.userId, userId))
       .orderBy(desc(orders.createdAt));
 
-    return Promise.all(orderRows.map((o) => this.hydrateOrder(o)));
+    const synced = await Promise.all(orderRows.map((o) => this.syncOrderLifecycle(this.db, o)));
+    return Promise.all(synced.map((o) => this.hydrateOrder(o)));
   }
 
   async getOrderStatus(userId: string, orderId: string): Promise<Order> {
@@ -597,7 +782,55 @@ export class CommerceService {
       throw new AppError(ERROR_CODES.FORBIDDEN, 'You do not have access to this order');
     }
 
-    return this.hydrateOrder(orderRow);
+    const synced = await this.syncOrderLifecycle(this.db, orderRow);
+    return this.hydrateOrder(synced);
+  }
+
+  async cancelOrder(userId: string, orderId: string, reason?: string): Promise<Order> {
+    const updatedRow = await this.db.transaction(async (tx) => {
+      const [orderRow] = await tx
+        .select()
+        .from(orders)
+        .where(eq(orders.id, orderId))
+        .limit(1);
+
+      if (!orderRow) {
+        throw new AppError(ERROR_CODES.NOT_FOUND, `Order ${orderId} not found`);
+      }
+      if (orderRow.userId !== userId) {
+        throw new AppError(ERROR_CODES.FORBIDDEN, 'You do not have access to this order');
+      }
+
+      const synced = await this.syncOrderLifecycle(tx, orderRow);
+      if (synced.status === 'CANCELLED') {
+        throw new AppError(ERROR_CODES.ORDER_CANNOT_CANCEL, 'Order is already cancelled');
+      }
+      if (synced.status === 'OUT_FOR_DELIVERY' || synced.status === 'DELIVERED') {
+        throw new AppError(
+          ERROR_CODES.ORDER_CANNOT_CANCEL,
+          `Cannot cancel order after pickup (current status: ${synced.status})`,
+          { status: synced.status },
+        );
+      }
+
+      const now = new Date();
+      const [cancelled] = await tx
+        .update(orders)
+        .set({ status: 'CANCELLED', updatedAt: now })
+        .where(eq(orders.id, synced.id))
+        .returning();
+
+      await tx.insert(orderEvents).values({
+        orderId: synced.id,
+        status: 'CANCELLED',
+        message: reason ? `Order cancelled: ${reason}` : 'Order cancelled by user',
+        createdAt: now,
+      });
+
+      return cancelled;
+    });
+
+    return this.hydrateOrder(updatedRow);
   }
 
   private async hydrateOrder(orderRow: typeof orders.$inferSelect): Promise<Order> {
@@ -614,6 +847,16 @@ export class CommerceService {
         .orderBy(asc(orderEvents.createdAt)),
     ]);
 
+    const minutesRemaining =
+      orderRow.status === 'DELIVERED' || orderRow.status === 'CANCELLED'
+        ? 0
+        : Math.max(
+            0,
+            Math.ceil(
+              (orderRow.createdAt.getTime() + orderRow.etaMinutes * 60_000 - Date.now()) / 60_000,
+            ),
+          );
+
     return {
       id: orderRow.id,
       user_id: orderRow.userId,
@@ -627,6 +870,7 @@ export class CommerceService {
       taxes_inr: orderRow.taxes,
       total_inr: orderRow.total,
       eta_minutes: orderRow.etaMinutes,
+      minutes_remaining: minutesRemaining,
       delivery_address: orderRow.deliveryAddress,
       events: eventRows.map((e) => ({
         id: e.id,

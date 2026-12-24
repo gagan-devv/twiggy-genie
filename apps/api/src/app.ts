@@ -1,11 +1,13 @@
 import { Hono } from 'hono';
 import { cors } from 'hono/cors';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
-import { z, type ZodSchema } from 'zod';
+import { z } from 'zod';
 import {
   AddToCartInputSchema,
   AppError,
+  CancelOrderInputSchema,
   ERROR_CODES,
+  EvalTokenInputSchema,
   GetMenuInputSchema,
   GetOrderStatusInputSchema,
   LoginInputSchema,
@@ -15,13 +17,14 @@ import {
   SearchRestaurantsInputSchema,
   UpdateCartInputSchema,
   UpdateProfileInputSchema,
+  verifyJwt,
 } from '@twiggy/shared';
 import { requireAuth, type AuthVariables } from './auth/middleware.js';
 import { AuthService } from './auth/service.js';
 import { CommerceService } from './commerce/service.js';
 import type { Database } from './db/client.js';
 
-function parseOrThrow<T>(schema: ZodSchema<T>, data: unknown): T {
+function parseOrThrow<T>(schema: z.ZodType<T, z.ZodTypeDef, unknown>, data: unknown): T {
   const result = schema.safeParse(data);
   if (!result.success) {
     throw new AppError(ERROR_CODES.VALIDATION_ERROR, 'Invalid request payload', {
@@ -35,6 +38,22 @@ export function createApp(db: Database): Hono<{ Variables: AuthVariables }> {
   const app = new Hono<{ Variables: AuthVariables }>();
   const authService = new AuthService(db);
   const commerce = new CommerceService(db);
+
+  // Sliding-window rate limit for public /eval/token (60 req / 60s per IP)
+  const evalTokenHits = new Map<string, number[]>();
+  const checkEvalTokenRateLimit = (ip: string): void => {
+    const now = Date.now();
+    const cutoff = now - 60_000;
+    const recent = (evalTokenHits.get(ip) ?? []).filter((t) => t > cutoff);
+    if (recent.length >= 60) {
+      throw new AppError(
+        ERROR_CODES.RATE_LIMITED,
+        'Too many eval token requests; please retry shortly',
+      );
+    }
+    recent.push(now);
+    evalTokenHits.set(ip, recent);
+  };
 
   app.use('*', cors());
 
@@ -72,6 +91,21 @@ export function createApp(db: Database): Hono<{ Variables: AuthVariables }> {
     return c.json(res, 200);
   });
 
+  // Public test-token endpoint (both /eval/token for Caddy-stripped /api/* and /api/eval/token direct)
+  const handleEvalToken = async (c: import('hono').Context) => {
+    const ip =
+      c.req.header('x-forwarded-for')?.split(',')[0]?.trim() ||
+      c.req.header('x-real-ip') ||
+      'unknown';
+    checkEvalTokenRateLimit(ip);
+    const body = await c.req.json();
+    const input = parseOrThrow(EvalTokenInputSchema, body);
+    const res = await authService.createEvalToken(input);
+    return c.json(res, 201);
+  };
+  app.post('/eval/token', handleEvalToken);
+  app.post('/api/eval/token', handleEvalToken);
+
   // Profile routes
   app.get('/me/profile', requireAuth, async (c) => {
     const { sub } = c.get('auth');
@@ -95,12 +129,30 @@ export function createApp(db: Database): Hono<{ Variables: AuthVariables }> {
       cuisine: q.cuisine || undefined,
       query: q.query || undefined,
       is_open: q.is_open === undefined ? undefined : q.is_open === 'true',
+      veg_only: q.veg_only === undefined ? undefined : q.veg_only === 'true',
+      max_price: q.max_price ? Number(q.max_price) : undefined,
+      max_eta_minutes: q.max_eta_minutes ? Number(q.max_eta_minutes) : undefined,
       max_price_band: q.max_price_band ? Number(q.max_price_band) : undefined,
       min_rating: q.min_rating ? Number(q.min_rating) : undefined,
       limit: q.limit ? Number(q.limit) : undefined,
       offset: q.offset ? Number(q.offset) : undefined,
     });
-    const res = await commerce.searchRestaurants(parsed);
+    let userId: string | undefined;
+    const authHeader = c.req.header('authorization');
+    if (authHeader?.startsWith('Bearer ')) {
+      try {
+        const payload = await verifyJwt(authHeader.slice(7).trim());
+        userId = payload.sub;
+      } catch {
+        // Optional auth on catalog search; ignore invalid token
+      }
+    }
+    const res = await commerce.searchRestaurants(parsed, userId);
+    return c.json(res);
+  });
+
+  app.get('/restaurants/:id/description', async (c) => {
+    const res = await commerce.getRestaurantDescription(c.req.param('id'));
     return c.json(res);
   });
 
@@ -185,6 +237,18 @@ export function createApp(db: Database): Hono<{ Variables: AuthVariables }> {
       order_id: c.req.param('id'),
     });
     const order = await commerce.getOrderStatus(sub, order_id);
+    return c.json(order);
+  });
+
+  app.post('/orders/:id/cancel', requireAuth, async (c) => {
+    const { sub } = c.get('auth');
+    const rawBody = await c.req.text();
+    const body = rawBody ? JSON.parse(rawBody) : {};
+    const { order_id, reason } = parseOrThrow(CancelOrderInputSchema, {
+      order_id: c.req.param('id'),
+      ...(typeof body === 'object' && body !== null ? body : {}),
+    });
+    const order = await commerce.cancelOrder(sub, order_id, reason);
     return c.json(order);
   });
 

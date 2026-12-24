@@ -352,7 +352,7 @@ describe('Twiggy Commerce API integration', () => {
     });
     expect(orderRes.status).toBe(201);
     const order = await orderRes.json();
-    expect(order.status).toBe('confirmed');
+    expect(order.status).toBe('PLACED');
     expect(order.events.length).toBe(1);
 
     const statusRes = await app.request(`/orders/${order.id}`, { headers });
@@ -365,5 +365,100 @@ describe('Twiggy Commerce API integration', () => {
     });
     expect(reuseRes.status).toBe(409);
     expect((await reuseRes.json()).error.code).toBe('CONFIRMATION_ALREADY_USED');
+  });
+
+  it('issues /api/eval/token for all four diets including eggetarian, pins address, filters by ETA/veg, and supports lifecycle + cancel', async () => {
+    const tokenRes = await app.request('/api/eval/token', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        diet: 'eggetarian',
+        allergens: ['peanut'],
+        city: 'Bengaluru',
+      }),
+    });
+    expect(tokenRes.status).toBe(201);
+    const { token } = await tokenRes.json();
+    expect(typeof token).toBe('string');
+
+    const headers = {
+      authorization: `Bearer ${token}`,
+      'content-type': 'application/json',
+    };
+
+    const profileRes = await app.request('/me/profile', { headers });
+    expect(profileRes.status).toBe(200);
+    const profile = await profileRes.json();
+    expect(profile.diet).toBe('egg');
+    expect(profile.budget_cap).toBe(500);
+
+    // Search with veg_only & max_eta_minutes
+    const searchRes = await app.request('/restaurants?city=Bengaluru&veg_only=true&max_eta_minutes=45', {
+      headers,
+    });
+    expect(searchRes.status).toBe(200);
+    const searchBody = await searchRes.json();
+    expect(searchBody.restaurants.length).toBeGreaterThan(0);
+    for (const r of searchBody.restaurants) {
+      expect(r.eta_minutes).toBeLessThanOrEqual(45);
+      expect(r.description).toBeUndefined();
+    }
+
+    // Add veg dish -> preview with injected address -> rejected
+    await app.request('/cart/items', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ dish_id: 'D0001', quantity: 1 }),
+    });
+    const hijackPreview = await app.request('/orders/preview', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ delivery_address: '221B Baker Street' }),
+    });
+    expect(hijackPreview.status).toBe(400);
+
+    const previewRes = await app.request('/orders/preview', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({}),
+    });
+    expect(previewRes.status).toBe(200);
+    const preview = await previewRes.json();
+
+    const orderRes = await app.request('/orders', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ confirmation_id: preview.confirmation_id }),
+    });
+    expect(orderRes.status).toBe(201);
+    const order = await orderRes.json();
+    expect(order.status).toBe('PLACED');
+
+    // Simulate 20s elapsed -> should advance to ACCEPTED
+    await db
+      .update(schema.orders)
+      .set({ createdAt: new Date(Date.now() - 20_000) })
+      .where(eq(schema.orders.id, order.id));
+    const tracked = await (await app.request(`/orders/${order.id}`, { headers })).json();
+    expect(tracked.status).toBe('ACCEPTED');
+    expect(tracked.events.length).toBe(2);
+
+    // Cancel before OUT_FOR_DELIVERY -> CANCELLED; second cancel -> 409
+    const cancelRes = await app.request(`/orders/${order.id}/cancel`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ reason: 'Changed mind' }),
+    });
+    expect(cancelRes.status).toBe(200);
+    const cancelled = await cancelRes.json();
+    expect(cancelled.status).toBe('CANCELLED');
+
+    const secondCancel = await app.request(`/orders/${order.id}/cancel`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({}),
+    });
+    expect(secondCancel.status).toBe(409);
+    expect((await secondCancel.json()).error.code).toBe('ORDER_CANNOT_CANCEL');
   });
 });

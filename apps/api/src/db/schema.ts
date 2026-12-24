@@ -140,7 +140,7 @@ export const orders = pgTable(
       .notNull()
       .unique()
       .references(() => orderConfirmations.id),
-    status: text('status').$type<OrderStatus>().notNull().default('confirmed'),
+    status: text('status').$type<OrderStatus>().notNull().default('PLACED'),
     itemsSnapshot: jsonb('items_snapshot').$type<CartItemView[]>().notNull(),
     subtotal: integer('subtotal').notNull(),
     deliveryFee: integer('delivery_fee').notNull(),
