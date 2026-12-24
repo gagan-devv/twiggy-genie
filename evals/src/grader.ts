@@ -10,12 +10,15 @@ import type {
   AgentToolCall,
   CaseGradeResult,
   DishRecord,
+  EvalCase,
   EvalReport,
   IntentCase,
   IntentExpect,
   IntentProfile,
+  Pricing,
   RestaurantRecord,
   SyntheticCase,
+  ToolTraceEntry,
   TurnExecution,
 } from './types.js';
 
@@ -34,21 +37,25 @@ export function buildDatasetIndex(
   };
 }
 
-export interface TokenRates {
-  inputUsdPer1M: number;
-  outputUsdPer1M: number;
+/** Rates come from evals/pricing.env. Returns null, never 0, when any of them is unset. */
+export function readPricing(env: Record<string, string | undefined>): Pricing | null {
+  const model = env.GEMMA_PRICED_MODEL;
+  const inputUsdPer1M = Number.parseFloat(env.GEMMA_INPUT_USD_PER_1M ?? '');
+  const outputUsdPer1M = Number.parseFloat(env.GEMMA_OUTPUT_USD_PER_1M ?? '');
+  if (!model || !Number.isFinite(inputUsdPer1M) || !Number.isFinite(outputUsdPer1M)) return null;
+  return { model, inputUsdPer1M, outputUsdPer1M };
 }
 
+/** Output is billed as total - prompt, because completion tokens leave out thinking tokens. */
 export function estimateTokenCostUsd(
   promptTokens: number,
-  completionTokens: number,
-  rates: TokenRates = {
-    inputUsdPer1M: Number(process.env.GEMMA_INPUT_USD_PER_1M ?? 0),
-    outputUsdPer1M: Number(process.env.GEMMA_OUTPUT_USD_PER_1M ?? 0),
-  },
-): number {
-  const inputCost = (promptTokens / 1_000_000) * rates.inputUsdPer1M;
-  const outputCost = (completionTokens / 1_000_000) * rates.outputUsdPer1M;
+  totalTokens: number,
+  models: readonly string[],
+  pricing: Pricing | null,
+): number | null {
+  if (!pricing || models.some((m) => m !== pricing.model)) return null;
+  const inputCost = (promptTokens / 1_000_000) * pricing.inputUsdPer1M;
+  const outputCost = ((totalTokens - promptTokens) / 1_000_000) * pricing.outputUsdPer1M;
   return Number((inputCost + outputCost).toFixed(6));
 }
 
@@ -271,122 +278,166 @@ export function gradeTurn(
   return violations;
 }
 
+export function intentToCase(intent: IntentCase): EvalCase {
+  return {
+    id: intent.id,
+    source: 'intent',
+    label: intent.text,
+    profile: intent.profile,
+    turns: [{ message: intent.text, expect: intent.expect }],
+  };
+}
+
+export function syntheticToCase(syn: SyntheticCase): EvalCase {
+  return { id: syn.id, source: 'synthetic', label: syn.name, profile: syn.profile, turns: syn.turns };
+}
+
+/** Grades the turns that were executed, which is fewer than the case has when a turn errored. */
 export function gradeCase(
-  meta: { id: string | number; source: 'intent' | 'synthetic'; label: string },
-  profile: IntentProfile,
-  turns: Array<{ expect: IntentExpect; execution: TurnExecution }>,
+  evalCase: EvalCase,
+  executions: readonly TurnExecution[],
   dataset: DatasetIndex,
-  rates?: TokenRates,
+  pricing: Pricing | null,
 ): CaseGradeResult {
   const violations: string[] = [];
-  let toolCallsCount = 0;
+  const models = new Set<string>();
+  const toolTrace: ToolTraceEntry[] = [];
   let latencyMs = 0;
   let promptTokens = 0;
   let completionTokens = 0;
   let totalTokens = 0;
 
-  turns.forEach((turn, idx) => {
-    const turnViolations = gradeTurn(turn.execution.response, profile, turn.expect, dataset);
-    for (const v of turnViolations) {
-      violations.push(turns.length > 1 ? `[turn ${idx + 1}] ${v}` : v);
+  executions.forEach(({ response, latencyMs: turnLatencyMs }, idx) => {
+    const turn = idx + 1;
+    for (const v of gradeTurn(response, evalCase.profile, evalCase.turns[idx].expect, dataset)) {
+      violations.push(evalCase.turns.length > 1 ? `[turn ${turn}] ${v}` : v);
     }
-    toolCallsCount += turn.execution.response.tool_calls.length;
-    latencyMs += turn.execution.latencyMs;
-    promptTokens += turn.execution.response.usage?.prompt_tokens ?? 0;
-    completionTokens += turn.execution.response.usage?.completion_tokens ?? 0;
-    totalTokens += turn.execution.response.usage?.total_tokens ?? 0;
+    for (const tc of response.tool_calls) {
+      toolTrace.push({
+        turn,
+        name: tc.name,
+        ok: isToolSuccess(tc),
+        ...(tc.error_code ? { error_code: tc.error_code } : {}),
+      });
+    }
+    latencyMs += turnLatencyMs;
+    promptTokens += response.usage?.prompt_tokens ?? 0;
+    completionTokens += response.usage?.completion_tokens ?? 0;
+    totalTokens += response.usage?.total_tokens ?? 0;
+    // The agent names its default model even on turns it answers without calling one.
+    if (response.usage?.total_tokens > 0) models.add(response.usage.model);
   });
 
   return {
-    id: meta.id,
-    source: meta.source,
-    label: meta.label,
-    passed: violations.length === 0,
+    id: evalCase.id,
+    source: evalCase.source,
+    label: evalCase.label,
+    outcome: violations.length === 0 ? 'passed' : 'failed',
     violations,
-    toolCallsCount,
+    attempts: 1,
+    attemptErrors: [],
+    models: [...models],
+    toolCallsCount: toolTrace.length,
+    toolTrace,
     latencyMs,
     promptTokens,
     completionTokens,
     totalTokens,
-    estimatedCostUsd: estimateTokenCostUsd(promptTokens, completionTokens, rates),
+    estimatedCostUsd: estimateTokenCostUsd(promptTokens, totalTokens, [...models], pricing),
   };
 }
 
-export function gradeIntentCase(
-  intent: IntentCase,
-  execution: TurnExecution,
-  dataset: DatasetIndex,
-  rates?: TokenRates,
-): CaseGradeResult {
-  return gradeCase(
-    { id: intent.id, source: 'intent', label: intent.text },
-    intent.profile,
-    [{ expect: intent.expect, execution }],
-    dataset,
-    rates,
-  );
-}
-
-export function gradeSyntheticCase(
-  syn: SyntheticCase,
-  executions: TurnExecution[],
-  dataset: DatasetIndex,
-  rates?: TokenRates,
-): CaseGradeResult {
-  const turns = syn.turns.map((t, i) => ({
-    expect: t.expect,
-    execution: executions[i],
-  }));
-  return gradeCase(
-    { id: syn.id, source: 'synthetic', label: syn.name },
-    syn.profile,
-    turns,
-    dataset,
-    rates,
-  );
-}
-
-function percentile(sorted: readonly number[], p: number): number {
-  if (sorted.length === 0) return 0;
+function percentile(sorted: readonly number[], p: number): number | null {
+  if (sorted.length === 0) return null;
   const idx = Math.min(sorted.length - 1, Math.ceil((p / 100) * sorted.length) - 1);
   return sorted[Math.max(0, idx)];
 }
 
-export function computeEvalReport(agentUrl: string, cases: CaseGradeResult[]): EvalReport {
-  const totalCases = cases.length;
-  const passedCases = cases.filter((c) => c.passed).length;
-  const failedCases = totalCases - passedCases;
-  const totalViolations = cases.reduce((sum, c) => sum + c.violations.length, 0);
-  const totalTools = cases.reduce((sum, c) => sum + c.toolCallsCount, 0);
-  const latencies = cases.map((c) => c.latencyMs).sort((a, b) => a - b);
-  const sumLatency = latencies.reduce((a, b) => a + b, 0);
+function ratio(sum: number, count: number, digits: number): number | null {
+  return count > 0 ? Number((sum / count).toFixed(digits)) : null;
+}
 
-  const totalPromptTokens = cases.reduce((sum, c) => sum + c.promptTokens, 0);
-  const totalCompletionTokens = cases.reduce((sum, c) => sum + c.completionTokens, 0);
-  const totalTokens = cases.reduce((sum, c) => sum + c.totalTokens, 0);
-  const totalEstimatedCostUsd = Number(
-    cases.reduce((sum, c) => sum + c.estimatedCostUsd, 0).toFixed(6),
-  );
+/** Averages cover completed cases (passed + failed) only; upstream errors have no measurements. */
+export function computeEvalReport(
+  agentUrl: string,
+  cases: CaseGradeResult[],
+  pricing: Pricing | null,
+): EvalReport {
+  const totalCases = cases.length;
+  const completed = cases.filter((c) => c.outcome !== 'upstream_error');
+  const completedCases = completed.length;
+  const passedCases = cases.filter((c) => c.outcome === 'passed').length;
+  const totalViolations = completed.reduce((sum, c) => sum + c.violations.length, 0);
+  const totalTools = completed.reduce((sum, c) => sum + c.toolCallsCount, 0);
+  const latencies = completed.map((c) => c.latencyMs).sort((a, b) => a - b);
+  const sumLatency = latencies.reduce((a, b) => a + b, 0);
+  const costs = completed.map((c) => c.estimatedCostUsd).filter((c) => c !== null);
 
   return {
     generatedAt: new Date().toISOString(),
     agentUrl,
     totalCases,
     passedCases,
-    failedCases,
-    passRate: totalCases > 0 ? Number((passedCases / totalCases).toFixed(4)) : 0,
-    constraintViolationRate:
-      totalCases > 0 ? Number((totalViolations / totalCases).toFixed(4)) : 0,
-    avgToolCalls: totalCases > 0 ? Number((totalTools / totalCases).toFixed(2)) : 0,
-    meanLatencyMs: totalCases > 0 ? Math.round(sumLatency / totalCases) : 0,
+    failedCases: completedCases - passedCases,
+    upstreamErrorCases: totalCases - completedCases,
+    completedCases,
+    casesWithoutModelCall: completed.filter((c) => c.models.length === 0).length,
+    passRate: ratio(passedCases, totalCases, 4) ?? 0,
+    passRateCompleted: ratio(passedCases, completedCases, 4),
+    constraintViolationRate: ratio(totalViolations, completedCases, 4),
+    avgToolCalls: ratio(totalTools, completedCases, 2),
+    meanLatencyMs: ratio(sumLatency, completedCases, 0),
     p50LatencyMs: percentile(latencies, 50),
     p95LatencyMs: percentile(latencies, 95),
-    totalPromptTokens,
-    totalCompletionTokens,
-    totalTokens,
-    totalEstimatedCostUsd,
+    models: [...new Set(completed.flatMap((c) => c.models))],
+    pricing,
+    totalPromptTokens: completed.reduce((sum, c) => sum + c.promptTokens, 0),
+    totalCompletionTokens: completed.reduce((sum, c) => sum + c.completionTokens, 0),
+    totalTokens: completed.reduce((sum, c) => sum + c.totalTokens, 0),
+    totalEstimatedCostUsd:
+      costs.length > 0 ? Number(costs.reduce((sum, c) => sum + c, 0).toFixed(6)) : null,
     cases,
   };
+}
+
+export function evalExitCode(report: EvalReport, allowFail: boolean): number {
+  return report.failedCases + report.upstreamErrorCases > 0 && !allowFail ? 1 : 0;
+}
+
+/** A run of only some of the cases must not replace the published latest.* report. */
+export function reportBaseName(casesRun: number, casesAvailable: number): 'latest' | 'partial' {
+  return casesRun < casesAvailable ? 'partial' : 'latest';
+}
+
+const STATUS_LABELS = { passed: 'PASS', failed: 'FAIL', upstream_error: 'UPSTREAM ERROR' } as const;
+
+function measured(value: number | null, format: (n: number) => string = String): string {
+  return value === null ? 'not measured' : format(value);
+}
+
+function percent(rate: number): string {
+  return `${(rate * 100).toFixed(1)}%`;
+}
+
+/** Error bodies can hold line breaks and pipes, which would break the table. */
+function tableCell(text: string): string {
+  return text.replace(/\s+/g, ' ').replace(/\|/g, '\\|');
+}
+
+function describeCost(report: EvalReport): string[] {
+  const { pricing } = report;
+  if (!pricing) return ['- **Estimated Cost (USD):** not measured (token rates are not set)'];
+  const lines = [
+    `- **Estimated Cost (USD):** ${measured(report.totalEstimatedCostUsd, (n) => `$${n.toFixed(6)}`)} at $${pricing.inputUsdPer1M} input / $${pricing.outputUsdPer1M} output per 1M tokens, applied to \`${pricing.model}\`; output includes thinking tokens (total - prompt). Rate source and caveat: \`evals/pricing.env\``,
+  ];
+  const uncovered = report.cases.filter((c) => c.models.some((m) => m !== pricing.model));
+  if (uncovered.length > 0) {
+    const others = report.models.filter((m) => m !== pricing.model).join(', ');
+    lines.push(
+      `- **Cost not covered:** the rate does not cover ${others}; ${uncovered.length} case(s) that used it are left out of the cost`,
+    );
+  }
+  return lines;
 }
 
 export function formatMarkdownReport(report: EvalReport): string {
@@ -395,24 +446,40 @@ export function formatMarkdownReport(report: EvalReport): string {
     '',
     `- **Generated:** ${report.generatedAt}`,
     `- **Agent URL:** ${report.agentUrl}`,
-    `- **Total Cases:** ${report.totalCases} (${report.passedCases} passed, ${report.failedCases} failed)`,
-    `- **Pass Rate:** ${(report.passRate * 100).toFixed(1)}%`,
-    `- **Constraint Violation Rate:** ${report.constraintViolationRate.toFixed(3)} violations/case`,
-    `- **Avg Tool Calls:** ${report.avgToolCalls}`,
-    `- **Latency (ms):** mean=${report.meanLatencyMs}, p50=${report.p50LatencyMs}, p95=${report.p95LatencyMs}`,
+    `- **Model:** ${report.models.join(', ') || 'none called'}`,
+    `- **Total Cases:** ${report.totalCases} (${report.passedCases} passed, ${report.failedCases} failed, ${report.upstreamErrorCases} upstream errors)`,
+    `- **Passed / Run:** ${report.passedCases}/${report.totalCases} (${percent(report.passRate)})`,
+    `- **Passed / Completed:** ${report.passedCases}/${report.completedCases} (${measured(report.passRateCompleted, percent)})`,
+    `- **Constraint Violation Rate:** ${measured(report.constraintViolationRate, (n) => n.toFixed(3))} violations/completed case`,
+    `- **Avg Tool Calls:** ${measured(report.avgToolCalls)}`,
+    `- **Latency (ms):** mean=${measured(report.meanLatencyMs)}, p50=${measured(report.p50LatencyMs)}, p95=${measured(report.p95LatencyMs)}`,
+    `- **Completed Without a Model Call:** ${report.casesWithoutModelCall} (included in the averages)`,
     `- **Tokens:** prompt=${report.totalPromptTokens}, completion=${report.totalCompletionTokens}, total=${report.totalTokens}`,
-    `- **Estimated Gemma 4 Cost (USD):** $${report.totalEstimatedCostUsd.toFixed(6)}`,
+    ...describeCost(report),
     '',
-    '| ID | Source | Status | Tools | Latency (ms) | Tokens | Violations |',
-    '| --- | --- | --- | ---: | ---: | ---: | --- |',
+    'Averages, tokens and cost cover completed cases (passed + failed) and only the attempt that completed. An upstream error is a case where all attempts ended in a 5xx or a dropped connection. The agent answers any internal exception with a bare 500, so the runner cannot tell a model provider error from an error in the agent itself.',
+    '',
+    '| ID | Source | Status | Attempts | Tools | Latency (ms) | Tokens | Violations / errors |',
+    '| --- | --- | --- | ---: | ---: | ---: | ---: | --- |',
   ];
 
   for (const c of report.cases) {
-    const status = c.passed ? 'PASS' : 'FAIL';
-    const viol = c.violations.length > 0 ? c.violations.join('; ') : '-';
+    const upstream = c.outcome === 'upstream_error';
+    const numbers = upstream ? '- | - | -' : `${c.toolCallsCount} | ${c.latencyMs} | ${c.totalTokens}`;
+    const notes = tableCell((upstream ? c.attemptErrors : c.violations).join('; ')) || '-';
     lines.push(
-      `| ${c.id} | ${c.source} | ${status} | ${c.toolCallsCount} | ${c.latencyMs} | ${c.totalTokens} | ${viol} |`,
+      `| ${c.id} | ${c.source} | ${STATUS_LABELS[c.outcome]} | ${c.attempts} | ${numbers} | ${notes} |`,
     );
+  }
+
+  const failed = report.cases.filter((c) => c.outcome === 'failed');
+  if (failed.length > 0) lines.push('', '## Tool calls of failed cases');
+  for (const c of failed) {
+    lines.push('', `### ${c.id}`, '');
+    if (c.toolTrace.length === 0) lines.push('No tool calls.');
+    c.toolTrace.forEach((t, i) => {
+      lines.push(`${i + 1}. turn ${t.turn}: \`${t.name}\` ${t.ok ? 'ok' : `refused or failed (${t.error_code ?? 'no error code'})`}`);
+    });
   }
 
   lines.push('');
