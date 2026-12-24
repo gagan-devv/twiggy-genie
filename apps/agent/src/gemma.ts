@@ -64,18 +64,36 @@ export function createGemmaClient(options?: {
 
   return {
     async generate(input: LlmTurnInput): Promise<LlmTurnOutput> {
-      const response = await ai.models.generateContent({
-        model,
-        contents: input.contents,
-        config: {
-          systemInstruction: input.systemInstruction,
-          temperature: 0,
-          tools:
-            input.tools.length > 0
-              ? [{ functionDeclarations: toFunctionDeclarations(input.tools) }]
-              : undefined,
-        },
-      });
+      let response: Awaited<ReturnType<typeof ai.models.generateContent>> | undefined;
+      let lastErr: unknown;
+      for (let attempt = 0; attempt < 4; attempt++) {
+        try {
+          response = await ai.models.generateContent({
+            model,
+            contents: input.contents,
+            config: {
+              systemInstruction: input.systemInstruction,
+              temperature: 0,
+              tools:
+                input.tools.length > 0
+                  ? [{ functionDeclarations: toFunctionDeclarations(input.tools) }]
+                  : undefined,
+            },
+          });
+          break;
+        } catch (err) {
+          lastErr = err;
+          const msg = err instanceof Error ? err.message : String(err);
+          const isTransient = msg.includes('503') || msg.includes('429') || msg.includes('UNAVAILABLE');
+          if (!isTransient || attempt === 3) {
+            throw err;
+          }
+          await new Promise((r) => setTimeout(r, 1500 * Math.pow(2, attempt)));
+        }
+      }
+      if (!response) {
+        throw lastErr;
+      }
 
       const functionCalls = (response.functionCalls ?? []).map((fc) => ({
         name: fc.name ?? '',
