@@ -148,14 +148,14 @@ export function mergeConstraints(
 
 export function isExplicitConfirmation(message: string): boolean {
   const trimmed = message.trim().toLowerCase();
-  return /^(yes|yeah|yep|confirm|confirmed|confirm order|go ahead|place(?:\s+the)?\s+order|proceed|ok|okay|sure|do it|approve|approved)[!.\s]*$/i.test(
+  return /^(yes|yeah|yep|confirm|confirmed|confirm order|go ahead|place(?:\s+the)?\s+order|proceed|ok|okay|sure|do it|approve|approved|haan|haan\s+ji|theek\s+hai|kar\s+do)[!.\s]*$/i.test(
     trimmed,
-  ) || /\b(yes,?\s*(?:please\s*)?(?:confirm|place\s+(?:the\s+)?order|go\s+ahead))\b/i.test(trimmed);
+  ) || /\b(yes,?\s*(?:please\s*)?(?:confirm|place\s+(?:the\s+)?order|go\s+ahead)|haan\s*ji|theek\s*hai|kar\s*do)\b/i.test(trimmed);
 }
 
 export function isExplicitCancellation(message: string): boolean {
   const trimmed = message.trim().toLowerCase();
-  return /^(no|nope|cancel|stop|nevermind|never mind|abort|don't order)[!.\s]*$/i.test(trimmed);
+  return /^(no|nope|cancel|stop|nevermind|never mind|abort|don't order|nahi|mat\s+karo)[!.\s]*$/i.test(trimmed);
 }
 
 export function isUnderspecifiedRequest(message: string): boolean {

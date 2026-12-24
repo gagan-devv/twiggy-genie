@@ -31,6 +31,7 @@ export class SessionStore {
       lastOrder: null,
       lastReferencedDishIds: [],
       explicitUserAddresses: [],
+      highValuePromptShown: false,
     };
     this.sessions.set(k, session);
     return session;

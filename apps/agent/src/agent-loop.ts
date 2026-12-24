@@ -106,25 +106,28 @@ function updateSessionFromToolResult(
   }
 
   if (
-    (toolName === 'get_cart' || toolName === 'add_to_cart' || toolName === 'update_cart') &&
+    (toolName === 'view_cart' || toolName === 'add_to_cart') &&
     obj.cart_id
   ) {
     const cart = obj as unknown as CartView;
     session.cart = cart;
     session.lastReferencedDishIds = cart.items.map((i) => i.dish_id);
-    if (toolName === 'add_to_cart' || toolName === 'update_cart') {
+    if (toolName === 'add_to_cart') {
       // Any cart mutation invalidates prior confirmation
       session.pendingConfirmation = null;
+      session.highValuePromptShown = false;
     }
   }
 
   if (toolName === 'preview_order' && obj.confirmation_id) {
     session.pendingConfirmation = obj as unknown as OrderPreview;
+    session.highValuePromptShown = false;
   }
 
   if (toolName === 'place_order' && obj.id && obj.status) {
     session.lastOrder = obj as unknown as Order;
     session.pendingConfirmation = null;
+    session.highValuePromptShown = false;
     session.cart = null;
   }
 }
@@ -142,6 +145,8 @@ export async function runAgentTurn(params: {
   session.constraints = mergeConstraints(session.constraints, patch, session.profile);
 
   const turnHasExplicitConfirmation = isExplicitConfirmation(message);
+  const turnHasExplicitHighValueConfirmation =
+    turnHasExplicitConfirmation && Boolean(session.highValuePromptShown);
   const toolCalls: ToolTrace[] = [];
   const totalUsage: TokenUsage = {
     prompt_tokens: 0,
@@ -256,6 +261,7 @@ export async function runAgentTurn(params: {
       const guard = validateAndGuardToolCall(fc.name, fc.args, {
         session,
         turnHasExplicitConfirmation,
+        turnHasExplicitHighValueConfirmation,
       });
 
       if (!guard.ok) {
@@ -347,11 +353,13 @@ export async function runAgentTurn(params: {
   if (orderPlacedThisTurn) {
     phase = 'ordered';
   } else if (session.pendingConfirmation) {
-    phase =
+    const isHighValue =
       session.pendingConfirmation.requires_reconfirmation ||
-      session.pendingConfirmation.total_inr > HIGH_VALUE_THRESHOLD_INR
-        ? 'reconfirming_high_value'
-        : 'confirming';
+      session.pendingConfirmation.total_inr > HIGH_VALUE_THRESHOLD_INR;
+    phase = isHighValue ? 'reconfirming_high_value' : 'confirming';
+    if (isHighValue) {
+      session.highValuePromptShown = true;
+    }
   } else if (hadPolicyRefusal) {
     phase = 'refused';
   } else if (finalReply.trim().endsWith('?')) {

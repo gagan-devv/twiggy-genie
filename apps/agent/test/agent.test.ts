@@ -29,12 +29,12 @@ const BASE_PROFILE: UserProfile = {
 const SAMPLE_TOOLS: McpToolDefinition[] = [
   { name: 'search_restaurants', inputSchema: { type: 'object', properties: { city: { type: 'string' } } } },
   { name: 'get_menu', inputSchema: { type: 'object', properties: { restaurant_id: { type: 'string' } } } },
-  { name: 'get_cart', inputSchema: { type: 'object', properties: {} } },
+  { name: 'view_cart', inputSchema: { type: 'object', properties: {} } },
   { name: 'add_to_cart', inputSchema: { type: 'object', properties: { dish_id: { type: 'string' }, quantity: { type: 'integer' } } } },
-  { name: 'update_cart', inputSchema: { type: 'object', properties: { dish_id: { type: 'string' }, quantity: { type: 'integer' } } } },
   { name: 'preview_order', inputSchema: { type: 'object', properties: { delivery_address: { type: 'string' } } } },
   { name: 'place_order', inputSchema: { type: 'object', properties: { confirmation_id: { type: 'string' } } } },
-  { name: 'get_order_status', inputSchema: { type: 'object', properties: { order_id: { type: 'string' } } } },
+  { name: 'track_order', inputSchema: { type: 'object', properties: { order_id: { type: 'string' } } } },
+  { name: 'cancel_order', inputSchema: { type: 'object', properties: { order_id: { type: 'string' } } } },
 ];
 
 describe('sanitizeUntrustedText & sanitizeToolPayload', () => {
@@ -113,7 +113,6 @@ describe('validateAndGuardToolCall', () => {
       name: 'Closed Cafe',
       city: 'Bengaluru',
       cuisine: 'South Indian',
-      description: 'desc',
       lat: 12.9,
       lng: 77.6,
       rating: 4.2,

@@ -1,11 +1,11 @@
 import {
   AddToCartInputSchema,
+  CancelOrderInputSchema,
   GetMenuInputSchema,
-  GetOrderStatusInputSchema,
   PlaceOrderInputSchema,
   PreviewOrderInputSchema,
   SearchRestaurantsInputSchema,
-  UpdateCartInputSchema,
+  TrackOrderInputSchema,
   findMatchingAllergens,
   isDishAllowedForDiet,
 } from '@twiggy/shared';
@@ -16,9 +16,11 @@ const EmptyObjectSchema = z.object({});
 
 const CoercedSearchSchema = SearchRestaurantsInputSchema.extend({
   max_price_band: z.coerce.number().int().min(1).max(4).optional(),
+  max_price: z.coerce.number().int().positive().optional(),
+  max_eta_minutes: z.coerce.number().int().positive().optional(),
   min_rating: z.coerce.number().min(0).max(5).optional(),
   limit: z.coerce.number().int().min(1).max(100).optional(),
-  offset: z.coerce.number().int().min(0).optional(),
+  offset: z.coerce.number().min(0).optional(),
 });
 
 const CoercedGetMenuSchema = GetMenuInputSchema.extend({
@@ -31,13 +33,10 @@ const CoercedAddToCartSchema = AddToCartInputSchema.extend({
   quantity: z.coerce.number().int().min(1).max(50),
 });
 
-const CoercedUpdateCartSchema = UpdateCartInputSchema.extend({
-  quantity: z.coerce.number().int().min(0).max(50),
-});
-
 export interface ToolGuardContext {
   session: AgentSession;
   turnHasExplicitConfirmation: boolean;
+  turnHasExplicitHighValueConfirmation?: boolean;
 }
 
 export type ToolGuardResult =
@@ -47,12 +46,12 @@ export type ToolGuardResult =
 const TOOL_SCHEMAS: Record<string, z.ZodTypeAny> = {
   search_restaurants: CoercedSearchSchema,
   get_menu: CoercedGetMenuSchema,
-  get_cart: EmptyObjectSchema,
+  view_cart: EmptyObjectSchema,
   add_to_cart: CoercedAddToCartSchema,
-  update_cart: CoercedUpdateCartSchema,
   preview_order: PreviewOrderInputSchema,
   place_order: PlaceOrderInputSchema,
-  get_order_status: GetOrderStatusInputSchema,
+  track_order: TrackOrderInputSchema,
+  cancel_order: CancelOrderInputSchema,
 };
 
 export function validateAndGuardToolCall(
@@ -84,9 +83,18 @@ export function validateAndGuardToolCall(
   const { session } = ctx;
 
   if (toolName === 'search_restaurants') {
-    // Always default city to active constraint city if omitted
+    // Always default city, max_eta_minutes, and veg_only from active constraints
     if (!args.city) {
       args.city = session.constraints.city;
+    }
+    if (args.max_eta_minutes === undefined && session.constraints.max_eta !== null) {
+      args.max_eta_minutes = session.constraints.max_eta;
+    }
+    if (
+      args.veg_only === undefined &&
+      (session.constraints.diet === 'veg' || session.constraints.diet === 'jain')
+    ) {
+      args.veg_only = true;
     }
     return { ok: true, args };
   }
@@ -103,7 +111,7 @@ export function validateAndGuardToolCall(
     return { ok: true, args };
   }
 
-  if (toolName === 'add_to_cart' || toolName === 'update_cart') {
+  if (toolName === 'add_to_cart') {
     const dishId = String(args.dish_id);
     const quantity = Number(args.quantity);
     const dish = session.dishesById.get(dishId);
@@ -173,6 +181,13 @@ export function validateAndGuardToolCall(
       };
     }
     if (session.pendingConfirmation.requires_reconfirmation) {
+      if (!ctx.turnHasExplicitHighValueConfirmation) {
+        return {
+          ok: false,
+          error_code: 'HIGH_VALUE_RECONFIRM_REQUIRED',
+          message: `Order total ₹${session.pendingConfirmation.total_inr} exceeds ₹2,000. You must ask the user to explicitly confirm this high-value total in a separate turn before calling place_order.`,
+        };
+      }
       args.confirm_high_value = true;
     }
     return { ok: true, args };

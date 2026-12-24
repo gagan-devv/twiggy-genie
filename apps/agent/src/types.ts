@@ -84,6 +84,7 @@ export interface AgentSession {
   lastOrder: Order | null;
   lastReferencedDishIds: string[];
   explicitUserAddresses: string[];
+  highValuePromptShown?: boolean;
 }
 
 export interface McpToolDefinition {
