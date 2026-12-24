@@ -119,6 +119,8 @@ async function sendChatTurn(
 /**
  * Runs one case. A retryable error restarts the whole case with a new token (a new user)
  * and a new session, so no cart or conversation state carries over between attempts.
+ * Turns answered before the error are graded first: a violation in them fails the case at once.
+ * Throws when the token request is refused, because no case can run then.
  */
 export async function runCase(evalCase: EvalCase, deps: RunnerDeps): Promise<CaseGradeResult> {
   const sleep = deps.sleep ?? realSleep;
@@ -140,23 +142,28 @@ export async function runCase(evalCase: EvalCase, deps: RunnerDeps): Promise<Cas
       return { ...grade, attempts: attempt, attemptErrors };
     } catch (err) {
       if (!(err instanceof RequestError)) throw err;
-      attemptErrors.push(err.message);
-      if (err.retryable && attempt < MAX_ATTEMPTS) {
+      if (turnStarted === undefined && !err.retryable) {
+        throw new Error(`Cannot get an eval token, so no case can run: ${err.message}`);
+      }
+      const message = `[${turnStarted === undefined ? 'token' : `turn ${executions.length + 1}`}] ${err.message}`;
+      attemptErrors.push(message);
+      const partial = gradeCase(evalCase, executions, deps.dataset, deps.pricing);
+      const retryable = err.retryable && partial.violations.length === 0;
+      if (retryable && attempt < MAX_ATTEMPTS) {
         await sleep(BACKOFF_BASE_MS * 2 ** (attempt - 1));
         continue;
       }
-      if (err.retryable) {
-        // Nothing of an unfinished case is graded or measured.
+      if (retryable) {
+        // The answered turns were clean, but an unfinished case has no result to measure.
         const empty = gradeCase(evalCase, [], deps.dataset, null);
         return { ...empty, outcome: 'upstream_error', attempts: attempt, attemptErrors };
       }
-      // The turns answered before the error still count, plus the time the refused turn took.
-      const partial = gradeCase(evalCase, executions, deps.dataset, deps.pricing);
+      // The turns answered before the error count, plus the time the turn that errored took.
       return {
         ...partial,
         outcome: 'failed',
-        violations: [...partial.violations, `runner_error: ${err.message}`],
-        latencyMs: partial.latencyMs + (turnStarted === undefined ? 0 : Date.now() - turnStarted),
+        violations: err.retryable ? partial.violations : [...partial.violations, `runner_error: ${message}`],
+        latencyMs: partial.latencyMs + Date.now() - (turnStarted ?? Date.now()),
         attempts: attempt,
         attemptErrors,
       };
