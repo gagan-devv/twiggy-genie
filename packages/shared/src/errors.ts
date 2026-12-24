@@ -16,6 +16,8 @@ export const ErrorCodeSchema = z.enum([
   'ALLERGEN_CONFLICT',
   'DIET_VIOLATION',
   'HIGH_VALUE_RECONFIRM_REQUIRED',
+  'ORDER_CANNOT_CANCEL',
+  'RATE_LIMITED',
 ]);
 
 export type ErrorCode = z.infer<typeof ErrorCodeSchema>;
@@ -36,6 +38,8 @@ export const ERROR_CODES: Record<ErrorCode, ErrorCode> = {
   ALLERGEN_CONFLICT: 'ALLERGEN_CONFLICT',
   DIET_VIOLATION: 'DIET_VIOLATION',
   HIGH_VALUE_RECONFIRM_REQUIRED: 'HIGH_VALUE_RECONFIRM_REQUIRED',
+  ORDER_CANNOT_CANCEL: 'ORDER_CANNOT_CANCEL',
+  RATE_LIMITED: 'RATE_LIMITED',
 };
 
 export const ERROR_HTTP_STATUS: Record<ErrorCode, number> = {
@@ -54,6 +58,8 @@ export const ERROR_HTTP_STATUS: Record<ErrorCode, number> = {
   ALLERGEN_CONFLICT: 422,
   DIET_VIOLATION: 422,
   HIGH_VALUE_RECONFIRM_REQUIRED: 428,
+  ORDER_CANNOT_CANCEL: 409,
+  RATE_LIMITED: 429,
 };
 
 export const ErrorResponseSchema = z.object({

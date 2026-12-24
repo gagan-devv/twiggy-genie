@@ -3,17 +3,20 @@ import {
   AppError,
   CITY_DEFAULT_COORDS,
   ERROR_CODES,
+  EvalTokenInputSchema,
   HIGH_VALUE_THRESHOLD_INR,
+  OrderStatusSchema,
   computeCartHash,
   computeDeliveryEtaMinutes,
   findMatchingAllergens,
   isDishAllowedForDiet,
+  normalizeDiet,
   signJwt,
   verifyJwt,
 } from '../src/index.js';
 
 describe('@twiggy/shared', () => {
-  it('enforces diet rules for jain, veg, egg, and nonveg', () => {
+  it('enforces diet rules for jain, veg, egg, eggetarian, and nonveg', () => {
     const jainDish = { veg_type: 'veg' as const, jain_friendly: true };
     const vegDish = { veg_type: 'veg' as const, jain_friendly: false };
     const eggDish = { veg_type: 'egg' as const, jain_friendly: false };
@@ -27,9 +30,24 @@ describe('@twiggy/shared', () => {
     expect(isDishAllowedForDiet(eggDish, 'veg')).toBe(false);
 
     expect(isDishAllowedForDiet(eggDish, 'egg')).toBe(true);
+    expect(isDishAllowedForDiet(eggDish, 'eggetarian')).toBe(true);
     expect(isDishAllowedForDiet(nonvegDish, 'egg')).toBe(false);
+    expect(isDishAllowedForDiet(nonvegDish, 'eggetarian')).toBe(false);
+    expect(normalizeDiet('eggetarian')).toBe('egg');
 
     expect(isDishAllowedForDiet(nonvegDish, 'nonveg')).toBe(true);
+
+    const parsedToken = EvalTokenInputSchema.parse({ diet: 'eggetarian', city: 'Bengaluru' });
+    expect(parsedToken.allergens).toEqual([]);
+    expect(parsedToken.budget).toBe(500);
+    expect(OrderStatusSchema.options).toEqual([
+      'PLACED',
+      'ACCEPTED',
+      'PREPARING',
+      'OUT_FOR_DELIVERY',
+      'DELIVERED',
+      'CANCELLED',
+    ]);
   });
 
   it('detects matching allergens', () => {

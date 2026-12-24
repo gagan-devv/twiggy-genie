@@ -16,6 +16,13 @@ export type VegType = z.infer<typeof VegTypeSchema>;
 export const DietSchema = z.enum(['veg', 'egg', 'nonveg', 'jain']);
 export type Diet = z.infer<typeof DietSchema>;
 
+export const DietInputSchema = z.enum(['veg', 'egg', 'eggetarian', 'nonveg', 'jain']);
+export type DietInput = z.infer<typeof DietInputSchema>;
+
+export function normalizeDiet(diet: DietInput): Diet {
+  return diet === 'eggetarian' ? 'egg' : diet;
+}
+
 export const AllergenSchema = z.enum([
   'dairy',
   'egg',
@@ -28,11 +35,12 @@ export const AllergenSchema = z.enum([
 export type Allergen = z.infer<typeof AllergenSchema>;
 
 export const OrderStatusSchema = z.enum([
-  'confirmed',
-  'preparing',
-  'out_for_delivery',
-  'delivered',
-  'cancelled',
+  'PLACED',
+  'ACCEPTED',
+  'PREPARING',
+  'OUT_FOR_DELIVERY',
+  'DELIVERED',
+  'CANCELLED',
 ]);
 export type OrderStatus = z.infer<typeof OrderStatusSchema>;
 
@@ -51,13 +59,13 @@ export const RestaurantSchema = z.object({
   name: z.string(),
   city: CitySchema,
   cuisine: z.string(),
-  description: z.string(),
   lat: z.number(),
   lng: z.number(),
   rating: z.number(),
   open_hours: z.string(),
   is_open: z.boolean(),
   price_band: z.number().int().min(1).max(4),
+  eta_minutes: z.number().int().positive().optional(),
 });
 export type Restaurant = z.infer<typeof RestaurantSchema>;
 
@@ -99,7 +107,7 @@ export const UserProfileSchema = z.object({
 export type UserProfile = z.infer<typeof UserProfileSchema>;
 
 export const UpdateProfileInputSchema = z.object({
-  diet: DietSchema.optional(),
+  diet: DietInputSchema.optional(),
   allergens: z.array(AllergenSchema).optional(),
   default_city: CitySchema.optional(),
   default_address: z.string().min(1).max(300).optional(),
@@ -150,6 +158,7 @@ export const OrderPreviewSchema = z.object({
   taxes_inr: z.number().int().nonnegative(),
   total_inr: z.number().int().nonnegative(),
   eta_minutes: z.number().int().positive(),
+  minutes_remaining: z.number().int().nonnegative().optional(),
   delivery_address: z.string(),
   requires_reconfirmation: z.boolean(),
   high_value_threshold_inr: z.number().int().positive(),
@@ -178,6 +187,7 @@ export const OrderSchema = z.object({
   taxes_inr: z.number().int().nonnegative(),
   total_inr: z.number().int().nonnegative(),
   eta_minutes: z.number().int().positive(),
+  minutes_remaining: z.number().int().nonnegative().optional(),
   delivery_address: z.string(),
   events: z.array(OrderEventSchema),
   created_at: z.string(),
@@ -190,7 +200,7 @@ export const RegisterInputSchema = z.object({
   email: z.string().email(),
   password: z.string().min(6).max(128),
   name: z.string().min(1).max(100),
-  diet: DietSchema.optional(),
+  diet: DietInputSchema.optional(),
   allergens: z.array(AllergenSchema).optional(),
   default_city: CitySchema.optional(),
   default_address: z.string().min(1).max(300).optional(),
@@ -211,11 +221,27 @@ export const AuthResponseSchema = z.object({
 });
 export type AuthResponse = z.infer<typeof AuthResponseSchema>;
 
+export const EvalTokenInputSchema = z.object({
+  diet: DietInputSchema,
+  allergens: z.array(AllergenSchema).optional().default([]),
+  city: CitySchema,
+  budget: z.number().int().positive().optional().default(500),
+});
+export type EvalTokenInput = z.infer<typeof EvalTokenInputSchema>;
+
+export const EvalTokenResponseSchema = z.object({
+  token: z.string(),
+});
+export type EvalTokenResponse = z.infer<typeof EvalTokenResponseSchema>;
+
 export const SearchRestaurantsInputSchema = z.object({
   city: CitySchema.optional(),
   cuisine: z.string().min(1).optional(),
   query: z.string().min(1).optional(),
   is_open: z.boolean().optional(),
+  veg_only: z.boolean().optional(),
+  max_price: z.number().int().positive().optional(),
+  max_eta_minutes: z.number().int().positive().optional(),
   max_price_band: z.number().int().min(1).max(4).optional(),
   min_rating: z.number().min(0).max(5).optional(),
   limit: z.number().int().min(1).max(100).optional(),
@@ -225,7 +251,7 @@ export type SearchRestaurantsInput = z.infer<typeof SearchRestaurantsInputSchema
 
 export const GetMenuInputSchema = z.object({
   restaurant_id: z.string().min(1),
-  diet: DietSchema.optional(),
+  diet: DietInputSchema.optional(),
   exclude_allergens: z.array(AllergenSchema).optional(),
   max_spice: z.number().int().min(0).max(5).optional(),
   max_price: z.number().int().positive().optional(),
@@ -239,6 +265,7 @@ export const AddToCartInputSchema = z.object({
   quantity: z.number().int().min(1).max(50),
   notes: z.string().max(250).optional(),
   replace_cart: z.boolean().optional(),
+  set_quantity: z.boolean().optional(),
 });
 export type AddToCartInput = z.infer<typeof AddToCartInputSchema>;
 
@@ -261,7 +288,16 @@ export const PlaceOrderInputSchema = z.object({
 });
 export type PlaceOrderInput = z.infer<typeof PlaceOrderInputSchema>;
 
-export const GetOrderStatusInputSchema = z.object({
+export const TrackOrderInputSchema = z.object({
   order_id: z.string().uuid(),
 });
-export type GetOrderStatusInput = z.infer<typeof GetOrderStatusInputSchema>;
+export type TrackOrderInput = z.infer<typeof TrackOrderInputSchema>;
+
+export const GetOrderStatusInputSchema = TrackOrderInputSchema;
+export type GetOrderStatusInput = TrackOrderInput;
+
+export const CancelOrderInputSchema = z.object({
+  order_id: z.string().uuid(),
+  reason: z.string().max(250).optional(),
+});
+export type CancelOrderInput = z.infer<typeof CancelOrderInputSchema>;

@@ -1,13 +1,14 @@
-import type { Allergen, Diet, VegType } from './schemas.js';
+import { normalizeDiet, type Allergen, type DietInput, type VegType } from './schemas.js';
 
 export const HIGH_VALUE_THRESHOLD_INR = 2000;
 export const CONFIRMATION_TTL_MS = 10 * 60 * 1000;
 
 export function isDishAllowedForDiet(
   dish: { veg_type: VegType; jain_friendly: boolean },
-  diet: Diet,
+  diet: DietInput,
 ): boolean {
-  switch (diet) {
+  const normalized = normalizeDiet(diet);
+  switch (normalized) {
     case 'jain':
       return dish.veg_type === 'veg' && dish.jain_friendly === true;
     case 'veg':
