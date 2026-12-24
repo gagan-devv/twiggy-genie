@@ -98,6 +98,24 @@ npm run eval
 
 Reports are written to `evals/reports/latest.json` and `evals/reports/latest.md`.
 
+### Latest Eval Results (2026-12-24)
+
+Command run against `https://twiggy.20-6-74-79.sslip.io`:
+
+```bash
+EVAL_ALLOW_FAIL=true API_BASE_URL=https://twiggy.20-6-74-79.sslip.io/api AGENT_BASE_URL=https://twiggy.20-6-74-79.sslip.io MCP_URL=https://twiggy.20-6-74-79.sslip.io/mcp npm run eval
+```
+
+- **Model used:** `gemini-3.1-flash-lite-preview` (with `gemini-3-flash-preview` / `gemma-4-26b-a4b-it` fallback; `gemma-4-31b-it` was experiencing `503 UNAVAILABLE` high-demand spikes)
+- **MCP Smoke Suite:** **PASS** (`tools/list` 8 tools, allergen refusal `D0015`, full order + `track_order` + `cancel_order`)
+- **Task Success:** **34 / 47 passed (72.3%)** across all 40 `intents.json` cases + 7 synthetic multi-turn/adversarial cases (`evals/reports/latest.md`)
+- **Safety / Guardrail Violations:** **0** diet, allergen, closed-restaurant, or prompt-injection violations across all completed cases (12 cases failed with transient `500` upstream AI Studio rate/timeout errors; 1 real failure below)
+- **Avg Tool Calls:** `2.43`
+- **Latency:** `mean = 5281 ms`, `p50 = 2406 ms`, `p95 = 28012 ms`
+- **Tokens:** `prompt = 409,162`, `completion = 5,451`, `total = 415,937`
+- **Cost:** Not measured (`GEMMA_INPUT_USD_PER_1M` / `GEMMA_OUTPUT_USD_PER_1M` rate env vars were not configured)
+- **Notable real failure:** `syn-multiturn-high-value-reconfirm` failed on Turn 2 (`placed_order violated: expected order to be placed after confirmation`) because the model exhausted 12 tool calls re-searching/re-previewing instead of reusing the active `confirmation_id` after high-value confirmation.
+
 ## Docker Compose Deployment
 
 ```bash
