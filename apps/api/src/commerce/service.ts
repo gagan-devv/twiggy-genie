@@ -154,23 +154,23 @@ export class CommerceService {
       .from(dishes)
       .where(and(...dishConditions));
 
-    const maxPrepByRest = new Map<string, number>();
+    const minPrepByRest = new Map<string, number>();
     for (const d of matchingDishes) {
-      const prev = maxPrepByRest.get(d.restaurantId) ?? 0;
-      if (d.prepMinutes > prev) {
-        maxPrepByRest.set(d.restaurantId, d.prepMinutes);
+      const prev = minPrepByRest.get(d.restaurantId);
+      if (prev === undefined || d.prepMinutes < prev) {
+        minPrepByRest.set(d.restaurantId, d.prepMinutes);
       }
     }
 
     const requiresDishMatch = Boolean(input.veg_only) || input.max_price !== undefined;
     const filtered: Restaurant[] = [];
     for (const row of candidateRows) {
-      const maxPrep = maxPrepByRest.get(row.id);
-      if (requiresDishMatch && maxPrep === undefined) {
+      const minPrep = minPrepByRest.get(row.id);
+      if (requiresDishMatch && minPrep === undefined) {
         continue;
       }
       const eta = computeDeliveryEtaMinutes({
-        maxPrepMinutes: maxPrep ?? 20,
+        maxPrepMinutes: minPrep ?? 15,
         restaurantLat: row.lat,
         restaurantLng: row.lng,
         deliveryLat,
