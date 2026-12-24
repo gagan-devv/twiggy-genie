@@ -56,8 +56,14 @@ export function createGemmaClient(options?: {
 }): LlmClientLike {
   const apiKey = options?.apiKey ?? process.env.GEMINI_API_KEY ?? process.env.GOOGLE_API_KEY;
   const model = options?.model ?? process.env.GEMMA_MODEL ?? 'gemma-4-31b-it';
-  const fallbackModel =
-    options?.fallbackModel ?? process.env.GEMMA_FALLBACK_MODEL ?? 'gemma-4-26b-a4b-it';
+  const fallbackRaw =
+    options?.fallbackModel ??
+    process.env.GEMMA_FALLBACK_MODEL ??
+    'gemma-4-26b-a4b-it,gemini-3.1-flash-lite-preview,gemini-3-flash-preview';
+  const fallbackModels = fallbackRaw
+    .split(',')
+    .map((s) => s.trim())
+    .filter((s) => s.length > 0 && s !== model);
 
   if (!apiKey) {
     throw new Error('GEMINI_API_KEY (or GOOGLE_API_KEY) is required for Gemma 4 client.');
@@ -67,8 +73,7 @@ export function createGemmaClient(options?: {
 
   return {
     async generate(input: LlmTurnInput): Promise<LlmTurnOutput> {
-      const modelsToTry =
-        fallbackModel && fallbackModel !== model ? [model, fallbackModel] : [model];
+      const modelsToTry = [model, ...fallbackModels];
       let activeModel = model;
       let response: Awaited<ReturnType<typeof ai.models.generateContent>> | undefined;
       let lastErr: unknown;
