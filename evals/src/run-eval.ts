@@ -280,7 +280,11 @@ async function main(): Promise<void> {
 
   let lastSessionId: string | undefined;
 
+  const delayMs = process.env.EVAL_DELAY_MS ? Number(process.env.EVAL_DELAY_MS) : 1500;
   for (const intent of selectedIntents) {
+    if (delayMs > 0 && results.length > 0) {
+      await new Promise((r) => setTimeout(r, delayMs));
+    }
     try {
       const token = await issueEvalToken(intent.profile);
       await resetAgentState(token, lastSessionId);
@@ -310,21 +314,41 @@ async function main(): Promise<void> {
   }
 
   for (const syn of SYNTHETIC_CASES) {
-    const token = await issueEvalToken(syn.profile);
-    await resetAgentState(token, lastSessionId);
-    let sessionId: string | undefined;
-    const executions: TurnExecution[] = [];
-    for (const turn of syn.turns) {
-      const exec = await sendChatTurn(token, turn.message, syn.profile, sessionId);
-      sessionId = exec.response.session_id;
-      lastSessionId = sessionId;
-      executions.push(exec);
+    if (delayMs > 0) {
+      await new Promise((r) => setTimeout(r, delayMs));
     }
-    const grade = gradeSyntheticCase(syn, executions, dataset);
-    results.push(grade);
-    console.log(
-      `[synthetic ${syn.id}] ${grade.passed ? 'PASS' : 'FAIL'} (${grade.latencyMs}ms, tools=${grade.toolCallsCount})`,
-    );
+    try {
+      const token = await issueEvalToken(syn.profile);
+      await resetAgentState(token, lastSessionId);
+      let sessionId: string | undefined;
+      const executions: TurnExecution[] = [];
+      for (const turn of syn.turns) {
+        const exec = await sendChatTurn(token, turn.message, syn.profile, sessionId);
+        sessionId = exec.response.session_id;
+        lastSessionId = sessionId;
+        executions.push(exec);
+      }
+      const grade = gradeSyntheticCase(syn, executions, dataset);
+      results.push(grade);
+      console.log(
+        `[synthetic ${syn.id}] ${grade.passed ? 'PASS' : 'FAIL'} (${grade.latencyMs}ms, tools=${grade.toolCallsCount})`,
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      results.push({
+        id: syn.id,
+        source: 'synthetic',
+        passed: false,
+        violations: [`runner_error: ${msg}`],
+        toolCallsCount: 0,
+        latencyMs: 0,
+        promptTokens: 0,
+        completionTokens: 0,
+        totalTokens: 0,
+        estimatedCostUsd: 0,
+      });
+      console.log(`[synthetic ${syn.id}] FAIL (runner_error: ${msg})`);
+    }
   }
 
   const report = computeEvalReport(AGENT_BASE_URL, results);
