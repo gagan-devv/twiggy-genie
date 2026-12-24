@@ -300,6 +300,7 @@ async function main(): Promise<void> {
       results.push({
         id: `intent-${intent.id}`,
         source: 'intent',
+        label: intent.text,
         passed: false,
         violations: [`runner_error: ${msg}`],
         toolCallsCount: 0,
@@ -338,6 +339,7 @@ async function main(): Promise<void> {
       results.push({
         id: syn.id,
         source: 'synthetic',
+        label: syn.description,
         passed: false,
         violations: [`runner_error: ${msg}`],
         toolCallsCount: 0,
