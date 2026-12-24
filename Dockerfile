@@ -33,6 +33,7 @@ COPY --from=base /app/packages/shared/package.json ./packages/shared/
 COPY --from=base /app/packages/shared/dist ./packages/shared/dist
 COPY --from=base /app/apps/api/package.json ./apps/api/
 COPY --from=base /app/apps/api/dist ./apps/api/dist
+COPY --from=base /app/apps/api/drizzle ./apps/api/drizzle
 COPY --from=base /app/apps/api/drizzle.config.ts ./apps/api/
 COPY --from=base /app/dataset ./dataset
 EXPOSE 3001

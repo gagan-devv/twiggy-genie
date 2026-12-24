@@ -1,6 +1,38 @@
 # Twiggy Genie
 
-AI-powered food ordering concierge built with TypeScript, Hono, Drizzle ORM (Neon Postgres), `@modelcontextprotocol/sdk` (Streamable HTTP MCP), Gemma 4 via Google AI Studio, and React + Vite.
+AI-powered food ordering concierge built with TypeScript, Hono, Drizzle ORM (PostgreSQL), `@modelcontextprotocol/sdk` (Streamable HTTP MCP), Gemma 4 via Google AI Studio, Sarvam `saaras:v4` voice STT, and React + Vite.
+
+## Live Deployment
+
+- **Web App / Base URL:** `https://twiggy.20-6-74-79.sslip.io`
+- **Remote MCP Endpoint:** `https://twiggy.20-6-74-79.sslip.io/mcp`
+- **Test Token Endpoint:** `POST https://twiggy.20-6-74-79.sslip.io/api/eval/token`
+
+### Get a Test Token (`POST /api/eval/token`)
+
+```bash
+# veg
+curl -sS -X POST https://twiggy.20-6-74-79.sslip.io/api/eval/token \
+  -H 'content-type: application/json' \
+  -d '{"diet":"veg","allergens":["peanut"],"city":"Bengaluru","budget":500}'
+
+# jain
+curl -sS -X POST https://twiggy.20-6-74-79.sslip.io/api/eval/token \
+  -H 'content-type: application/json' \
+  -d '{"diet":"jain","allergens":[],"city":"Mumbai","budget":500}'
+
+# eggetarian (maps internally to egg: veg + egg dishes)
+curl -sS -X POST https://twiggy.20-6-74-79.sslip.io/api/eval/token \
+  -H 'content-type: application/json' \
+  -d '{"diet":"eggetarian","allergens":["peanut"],"city":"Bengaluru","budget":500}'
+
+# nonveg
+curl -sS -X POST https://twiggy.20-6-74-79.sslip.io/api/eval/token \
+  -H 'content-type: application/json' \
+  -d '{"diet":"nonveg","allergens":["shellfish"],"city":"Chennai","budget":500}'
+```
+
+Seeded evaluator fallback login (`evaluator@twiggy.local` / `evaluator-pass-123` via `POST /auth/login`) is also available.
 
 ## Dataset (`dataset/twiggy_genie_v1/`)
 
@@ -11,87 +43,65 @@ AI-powered food ordering concierge built with TypeScript, Hono, Drizzle ORM (Neo
 ## Prerequisites & Environment
 
 - Node.js 22+
-- PostgreSQL (Neon Postgres `DATABASE_URL`)
+- PostgreSQL 16 (self-contained in `docker-compose.yml`, or external `DATABASE_URL`)
 - Google AI Studio API key (`GEMINI_API_KEY`)
+- Sarvam AI API key (`SARVAM_API_KEY`, for `POST /api/voice/transcribe` using `saaras:v4`)
 
 Required environment variables:
 
 ```bash
-DATABASE_URL=postgres://user:pass@host/db?sslmode=require
+DATABASE_URL=postgresql://postgres:postgres@postgres:5432/twiggy_genie
 JWT_SECRET=replace-with-a-strong-random-secret
 GEMINI_API_KEY=your-google-ai-studio-key
 GEMMA_MODEL=gemma-4-31b-it
+SARVAM_API_KEY=your-sarvam-api-key
 SEED_EVALUATOR_EMAIL=evaluator@twiggy.local
 SEED_EVALUATOR_PASSWORD=evaluator-pass-123
-VM_DOMAIN=your-vm-ip.sslip.io   # or :80 for local HTTP
+MCP_STATELESS=true
 ```
 
 ## Local Setup
 
 ```bash
-npm install
+npm ci
 npm run db:migrate
 npm run db:seed
 npm run build
+npm test
 ```
 
-Run services in separate terminals (or via Docker Compose):
-
-```bash
-npm --workspace=@twiggy/api run dev     # http://localhost:3001
-npm --workspace=@twiggy/mcp run dev     # http://localhost:3002/mcp
-npm --workspace=@twiggy/agent run dev   # http://localhost:3003
-npm --workspace=@twiggy/web run dev     # http://localhost:5173
-```
-
-## Evaluator Auth & Token
-
-`npm run db:seed` creates a seeded evaluator account (`evaluator@twiggy.local` / `evaluator-pass-123` by default). Obtain a Bearer JWT via:
-
-```bash
-curl -s -X POST http://localhost:3001/auth/login \
-  -H 'content-type: application/json' \
-  -d '{"email":"evaluator@twiggy.local","password":"evaluator-pass-123"}'
-```
-
-Pass the returned `token` as `Authorization: Bearer <token>` when calling protected API routes, `/mcp`, or `/agent/chat`.
-
-## Endpoints
+## Endpoints & MCP Tools
 
 | Service | Route | Auth | Purpose |
 | --- | --- | --- | --- |
 | API (`3001`) | `GET /health` | None | Healthcheck |
+| API (`3001`) | `POST /api/eval/token` | None (rate-limited) | Create fresh user + profile and issue MCP Bearer JWT |
 | API (`3001`) | `POST /auth/register`, `POST /auth/login` | None | Issue Bearer JWT + profile |
 | API (`3001`) | `GET/PUT /me/profile` | Bearer JWT | Read/update diet, allergens, city, address |
-| API (`3001`) | `GET /restaurants`, `GET /restaurants/:id/menu` | None | Search restaurants & menus |
+| API (`3001`) | `GET /restaurants`, `GET /restaurants/:id/menu` | Optional JWT | Search restaurants (`veg_only`, `max_price`, `max_eta_minutes`, `cuisine`, `min_rating`) & menus |
 | API (`3001`) | `GET/POST/PATCH/DELETE /cart*` | Bearer JWT | Cart CRUD with guardrail checks |
-| API (`3001`) | `POST /orders/preview`, `POST /orders`, `GET /orders*` | Bearer JWT | Preview (`confirmation_id`), place & track orders |
-| MCP (`3002`) | `POST/GET/DELETE /mcp`, `GET /health` | Bearer JWT | Streamable HTTP MCP server (8 tools) |
+| API (`3001`) | `POST /orders/preview`, `POST /orders`, `GET /orders*`, `POST /orders/:id/cancel` | Bearer JWT | Preview (`confirmation_id`), place, track lifecycle, & cancel orders |
+| API (`3001`) | `POST /api/voice/transcribe` | Bearer JWT | Sarvam `saaras:v4` STT (<=30s audio) |
+| MCP (`3002`) | `POST/GET/DELETE /mcp`, `GET /health` | Bearer JWT | Streamable HTTP MCP server (`MCP_STATELESS=true` supported) |
 | Agent (`3003`) | `POST /agent/chat`, `POST /agent/reset`, `GET /health` | Bearer JWT | Gemma 4 multi-turn concierge loop |
 
-Behind Caddy (`Caddyfile`), `/api/*` is stripped and routed to `api:3001`, `/auth/*` to `api:3001`, `/mcp*` to `mcp:3002`, `/agent/*` to `agent:3003`, and `/*` to `web:80`.
+The 8 MCP tools on `/mcp`:
+`search_restaurants`, `get_menu`, `add_to_cart`, `view_cart`, `preview_order`, `place_order`, `track_order`, `cancel_order`.
 
 ## Running Evals
 
-Ensure `api`, `mcp`, and `agent` are running (and DB is seeded), then run:
+Ensure `api`, `mcp`, and `agent` are running (and DB is migrated + seeded), then run:
 
 ```bash
 npm run eval
 ```
 
-Optional env overrides:
-- `API_BASE_URL` (default `http://localhost:3001`)
-- `AGENT_BASE_URL` (default `http://localhost:3003`)
-- `EVALUATOR_TOKEN` (skip `/auth/login` and use an explicit JWT)
-- `EVAL_LIMIT` (run first N intents from `intents.json`)
-- `GEMMA_INPUT_USD_PER_1M`, `GEMMA_OUTPUT_USD_PER_1M` (cost estimation rates)
-
 Reports are written to `evals/reports/latest.json` and `evals/reports/latest.md`.
 
-## Docker Compose & Azure VM Deployment
+## Docker Compose Deployment
 
 ```bash
-VM_DOMAIN=<vm-ip>.sslip.io docker compose up -d --build
+docker compose up -d --build
 ```
 
-Caddy automatically provisions Let's Encrypt TLS certificates for `<vm-ip>.sslip.io` on ports `80` and `443`.
+`docker-compose.yml` starts `postgres:16-alpine`, runs `migrate-seed` (`node apps/api/dist/db/migrate.js && node apps/api/dist/db/seed.js`), and boots `api`, `mcp` (`MCP_STATELESS=true`), `agent`, and `web`.

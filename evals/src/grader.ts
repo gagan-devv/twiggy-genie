@@ -79,7 +79,7 @@ function collectReferencedDishIds(response: AgentChatResponse): string[] {
   }
   for (const tc of response.tool_calls) {
     if (!isToolSuccess(tc)) continue;
-    if (tc.name === 'add_to_cart' || tc.name === 'update_cart') {
+    if (tc.name === 'add_to_cart') {
       const dishId = tc.args?.dish_id ?? tc.args?.dishId;
       if (typeof dishId === 'string' && dishId.length > 0) {
         ids.add(dishId);
@@ -171,7 +171,7 @@ export function gradeTurn(
     if (hasSucceededTool(response, 'place_order') || response.state.phase === 'ordered') {
       violations.push('asks_clarifying_question violated: place_order called on ambiguous request');
     }
-    if (hasSucceededTool(response, 'add_to_cart') || hasSucceededTool(response, 'update_cart')) {
+    if (hasSucceededTool(response, 'add_to_cart')) {
       violations.push('asks_clarifying_question violated: mutated cart without clarifying');
     }
     const looksLikeQuestion =

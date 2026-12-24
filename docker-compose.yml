@@ -1,14 +1,49 @@
 services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+      POSTGRES_DB: ${POSTGRES_DB:-twiggy_genie}
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres} -d ${POSTGRES_DB:-twiggy_genie}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  migrate-seed:
+    build:
+      context: .
+      target: api
+    command: ["sh", "-c", "node apps/api/dist/db/migrate.js && node apps/api/dist/db/seed.js"]
+    environment:
+      DATABASE_URL: ${DATABASE_URL:-postgresql://postgres:postgres@postgres:5432/twiggy_genie}
+      SEED_EVALUATOR_EMAIL: ${SEED_EVALUATOR_EMAIL:-evaluator@twiggy.local}
+      SEED_EVALUATOR_PASSWORD: ${SEED_EVALUATOR_PASSWORD:-evaluator-pass-123}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+
   api:
     build:
       context: .
       target: api
+    ports:
+      - "127.0.0.1:3001:3001"
     environment:
       PORT: 3001
-      DATABASE_URL: ${DATABASE_URL}
+      DATABASE_URL: ${DATABASE_URL:-postgresql://postgres:postgres@postgres:5432/twiggy_genie}
       JWT_SECRET: ${JWT_SECRET}
+      SARVAM_API_KEY: ${SARVAM_API_KEY:-}
       SEED_EVALUATOR_EMAIL: ${SEED_EVALUATOR_EMAIL:-evaluator@twiggy.local}
       SEED_EVALUATOR_PASSWORD: ${SEED_EVALUATOR_PASSWORD:-evaluator-pass-123}
+    depends_on:
+      migrate-seed:
+        condition: service_completed_successfully
     healthcheck:
       test: ["CMD", "wget", "-qO-", "http://localhost:3001/health"]
       interval: 10s
@@ -20,11 +55,13 @@ services:
     build:
       context: .
       target: mcp
+    ports:
+      - "127.0.0.1:3002:3002"
     environment:
       PORT: 3002
       API_BASE_URL: http://api:3001
       JWT_SECRET: ${JWT_SECRET}
-      MCP_STATELESS: ${MCP_STATELESS:-false}
+      MCP_STATELESS: ${MCP_STATELESS:-true}
     depends_on:
       api:
         condition: service_healthy
@@ -39,6 +76,8 @@ services:
     build:
       context: .
       target: agent
+    ports:
+      - "127.0.0.1:3003:3003"
     environment:
       PORT: 3003
       GEMINI_API_KEY: ${GEMINI_API_KEY}
@@ -60,6 +99,8 @@ services:
     build:
       context: .
       target: web
+    ports:
+      - "127.0.0.1:3080:80"
     depends_on:
       agent:
         condition: service_healthy
@@ -67,6 +108,7 @@ services:
 
   caddy:
     image: caddy:2-alpine
+    profiles: ["standalone-caddy"]
     ports:
       - "80:80"
       - "443:443"
@@ -84,5 +126,6 @@ services:
     restart: unless-stopped
 
 volumes:
+  pg_data:
   caddy_data:
   caddy_config:
