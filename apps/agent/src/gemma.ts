@@ -52,9 +52,12 @@ export function toFunctionDeclarations(tools: McpToolDefinition[]): FunctionDecl
 export function createGemmaClient(options?: {
   apiKey?: string;
   model?: string;
+  fallbackModel?: string;
 }): LlmClientLike {
   const apiKey = options?.apiKey ?? process.env.GEMINI_API_KEY ?? process.env.GOOGLE_API_KEY;
   const model = options?.model ?? process.env.GEMMA_MODEL ?? 'gemma-4-31b-it';
+  const fallbackModel =
+    options?.fallbackModel ?? process.env.GEMMA_FALLBACK_MODEL ?? 'gemma-4-26b-a4b-it';
 
   if (!apiKey) {
     throw new Error('GEMINI_API_KEY (or GOOGLE_API_KEY) is required for Gemma 4 client.');
@@ -64,31 +67,40 @@ export function createGemmaClient(options?: {
 
   return {
     async generate(input: LlmTurnInput): Promise<LlmTurnOutput> {
+      const modelsToTry =
+        fallbackModel && fallbackModel !== model ? [model, fallbackModel] : [model];
+      let activeModel = model;
       let response: Awaited<ReturnType<typeof ai.models.generateContent>> | undefined;
       let lastErr: unknown;
-      for (let attempt = 0; attempt < 4; attempt++) {
-        try {
-          response = await ai.models.generateContent({
-            model,
-            contents: input.contents,
-            config: {
-              systemInstruction: input.systemInstruction,
-              temperature: 0,
-              tools:
-                input.tools.length > 0
-                  ? [{ functionDeclarations: toFunctionDeclarations(input.tools) }]
-                  : undefined,
-            },
-          });
-          break;
-        } catch (err) {
-          lastErr = err;
-          const msg = err instanceof Error ? err.message : String(err);
-          const isTransient = msg.includes('503') || msg.includes('429') || msg.includes('UNAVAILABLE');
-          if (!isTransient || attempt === 3) {
-            throw err;
+
+      outer: for (const candidateModel of modelsToTry) {
+        activeModel = candidateModel;
+        for (let attempt = 0; attempt < 2; attempt++) {
+          try {
+            response = await ai.models.generateContent({
+              model: candidateModel,
+              contents: input.contents,
+              config: {
+                systemInstruction: input.systemInstruction,
+                temperature: 0,
+                tools:
+                  input.tools.length > 0
+                    ? [{ functionDeclarations: toFunctionDeclarations(input.tools) }]
+                    : undefined,
+              },
+            });
+            break outer;
+          } catch (err) {
+            lastErr = err;
+            const msg = err instanceof Error ? err.message : String(err);
+            const isTransient = msg.includes('503') || msg.includes('429') || msg.includes('UNAVAILABLE');
+            if (!isTransient) {
+              throw err;
+            }
+            if (attempt === 0) {
+              await new Promise((r) => setTimeout(r, 1000));
+            }
           }
-          await new Promise((r) => setTimeout(r, 1500 * Math.pow(2, attempt)));
         }
       }
       if (!response) {
@@ -112,7 +124,7 @@ export function createGemmaClient(options?: {
           prompt_tokens: promptTokens,
           completion_tokens: completionTokens,
           total_tokens: totalTokens,
-          model,
+          model: activeModel,
         },
       };
     },
