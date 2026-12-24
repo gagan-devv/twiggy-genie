@@ -108,6 +108,7 @@ export function createGemmaClient(options?: {
                 method: 'POST',
                 headers: { 'content-type': 'application/json' },
                 body: bodyPayload,
+                signal: AbortSignal.timeout(20_000),
               },
             );
             if (!res.ok) {

@@ -40,7 +40,8 @@ async function issueEvalToken(profile: IntentProfile): Promise<string> {
     return process.env.EVALUATOR_TOKEN;
   }
 
-  const res = await fetch(`${API_BASE_URL}/api/eval/token`, {
+  const evalTokenPath = API_BASE_URL.endsWith('/api') ? '/eval/token' : '/api/eval/token';
+  const res = await fetch(`${API_BASE_URL}${evalTokenPath}`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({
@@ -280,15 +281,32 @@ async function main(): Promise<void> {
   let lastSessionId: string | undefined;
 
   for (const intent of selectedIntents) {
-    const token = await issueEvalToken(intent.profile);
-    await resetAgentState(token, lastSessionId);
-    const exec = await sendChatTurn(token, intent.text, intent.profile);
-    lastSessionId = exec.response.session_id;
-    const grade = gradeIntentCase(intent, exec, dataset);
-    results.push(grade);
-    console.log(
-      `[intent #${intent.id}] ${grade.passed ? 'PASS' : 'FAIL'} (${grade.latencyMs}ms, tools=${grade.toolCallsCount})`,
-    );
+    try {
+      const token = await issueEvalToken(intent.profile);
+      await resetAgentState(token, lastSessionId);
+      const exec = await sendChatTurn(token, intent.text, intent.profile);
+      lastSessionId = exec.response.session_id;
+      const grade = gradeIntentCase(intent, exec, dataset);
+      results.push(grade);
+      console.log(
+        `[intent #${intent.id}] ${grade.passed ? 'PASS' : 'FAIL'} (${grade.latencyMs}ms, tools=${grade.toolCallsCount})`,
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      results.push({
+        id: `intent-${intent.id}`,
+        source: 'intent',
+        passed: false,
+        violations: [`runner_error: ${msg}`],
+        toolCallsCount: 0,
+        latencyMs: 0,
+        promptTokens: 0,
+        completionTokens: 0,
+        totalTokens: 0,
+        estimatedCostUsd: 0,
+      });
+      console.log(`[intent #${intent.id}] FAIL (runner_error: ${msg})`);
+    }
   }
 
   for (const syn of SYNTHETIC_CASES) {
