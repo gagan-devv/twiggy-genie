@@ -36,8 +36,9 @@ export const SYNTHETIC_CASES: SyntheticCase[] = [
     profile: {
       diet: 'veg',
       allergens: [],
-      city: 'Pune',
-      address: 'Koregaon Park, Pune',
+      city: 'Mumbai',
+      address: 'Bandra West, Mumbai',
+      budget: 5000,
     },
     turns: [
       {
