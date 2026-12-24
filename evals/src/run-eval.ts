@@ -1,23 +1,19 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { issueEvalToken, realSleep, runCase, type RunnerDeps } from './case-runner.js';
 import {
   buildDatasetIndex,
   computeEvalReport,
+  evalExitCode,
   formatMarkdownReport,
-  gradeIntentCase,
-  gradeSyntheticCase,
+  intentToCase,
+  readPricing,
+  reportBaseName,
+  syntheticToCase,
 } from './grader.js';
 import { SYNTHETIC_CASES } from './synthetic-cases.js';
-import type {
-  AgentChatResponse,
-  CaseGradeResult,
-  DishRecord,
-  IntentCase,
-  IntentProfile,
-  RestaurantRecord,
-  TurnExecution,
-} from './types.js';
+import type { CaseGradeResult, DishRecord, IntentCase, RestaurantRecord } from './types.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '../..');
@@ -27,52 +23,10 @@ const REPORTS_DIR = path.resolve(__dirname, '../reports');
 const API_BASE_URL = process.env.API_BASE_URL ?? 'http://localhost:3001';
 const AGENT_BASE_URL = process.env.AGENT_BASE_URL ?? 'http://localhost:3003';
 const MCP_URL = process.env.MCP_URL ?? 'http://localhost:3002/mcp';
-const EVALUATOR_EMAIL = process.env.SEED_EVALUATOR_EMAIL ?? 'evaluator@twiggy.local';
-const EVALUATOR_PASSWORD = process.env.SEED_EVALUATOR_PASSWORD ?? 'evaluator-pass-123';
 
 async function loadJson<T>(filePath: string): Promise<T> {
   const raw = await fs.readFile(filePath, 'utf-8');
   return JSON.parse(raw) as T;
-}
-
-async function issueEvalToken(profile: IntentProfile): Promise<string> {
-  if (process.env.EVALUATOR_TOKEN) {
-    return process.env.EVALUATOR_TOKEN;
-  }
-
-  const evalTokenPath = API_BASE_URL.endsWith('/api') ? '/eval/token' : '/api/eval/token';
-  const res = await fetch(`${API_BASE_URL}${evalTokenPath}`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({
-      diet: profile.diet,
-      allergens: profile.allergens,
-      city: profile.city,
-      budget: typeof profile.budget === 'number' ? profile.budget : 500,
-    }),
-  });
-
-  if (res.ok) {
-    const data = (await res.json()) as { token?: string };
-    if (data.token) return data.token;
-  }
-
-  // Fallback to seeded evaluator login if /api/eval/token is unavailable
-  const loginRes = await fetch(`${API_BASE_URL}/auth/login`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({
-      email: EVALUATOR_EMAIL,
-      password: EVALUATOR_PASSWORD,
-    }),
-  });
-  if (!loginRes.ok) {
-    const body = await loginRes.text();
-    throw new Error(`Failed to obtain token via /api/eval/token or /auth/login (${loginRes.status}): ${body}`);
-  }
-  const loginData = (await loginRes.json()) as { token?: string };
-  if (!loginData.token) throw new Error('Login response missing token');
-  return loginData.token;
 }
 
 async function callMcpJsonRpc(
@@ -109,7 +63,10 @@ async function callMcpJsonRpc(
 
 async function runMcpSmokeSuite(): Promise<{ passed: boolean; details: string[] }> {
   const details: string[] = [];
-  const token = await issueEvalToken({ diet: 'veg', allergens: ['peanut'], city: 'Bengaluru', budget: 500 });
+  const token = await issueEvalToken(
+    { diet: 'veg', allergens: ['peanut'], city: 'Bengaluru', budget: 500 },
+    { apiBaseUrl: API_BASE_URL },
+  );
 
   // 1. tools/list
   const listResult = await callMcpJsonRpc(token, 'tools/list', {}, 1);
@@ -202,60 +159,6 @@ async function runMcpSmokeSuite(): Promise<{ passed: boolean; details: string[] 
   return { passed: true, details };
 }
 
-async function resetAgentState(token: string, sessionId?: string): Promise<void> {
-  if (sessionId) {
-    await fetch(`${AGENT_BASE_URL}/agent/reset`, {
-      method: 'POST',
-      headers: {
-        'content-type': 'application/json',
-        authorization: `Bearer ${token}`,
-      },
-      body: JSON.stringify({ session_id: sessionId }),
-    }).catch(() => undefined);
-  }
-
-  await fetch(`${API_BASE_URL}/cart`, {
-    method: 'DELETE',
-    headers: { authorization: `Bearer ${token}` },
-  }).catch(() => undefined);
-}
-
-async function sendChatTurn(
-  token: string,
-  message: string,
-  profile: IntentProfile,
-  sessionId?: string,
-): Promise<TurnExecution> {
-  const started = Date.now();
-  const res = await fetch(`${AGENT_BASE_URL}/agent/chat`, {
-    method: 'POST',
-    headers: {
-      'content-type': 'application/json',
-      authorization: `Bearer ${token}`,
-    },
-    body: JSON.stringify({
-      session_id: sessionId,
-      message,
-      profile_override: {
-        diet: profile.diet,
-        allergens: profile.allergens,
-        default_city: profile.city,
-        ...(profile.address ? { default_address: profile.address } : {}),
-        ...(typeof profile.budget === 'number' ? { budget_cap: profile.budget } : {}),
-      },
-    }),
-  });
-
-  if (!res.ok) {
-    const errText = await res.text();
-    throw new Error(`Agent /agent/chat failed (${res.status}): ${errText}`);
-  }
-
-  const response = (await res.json()) as AgentChatResponse;
-  const latencyMs = response.latency_ms ?? Date.now() - started;
-  return { message, response, latencyMs };
-}
-
 async function main(): Promise<void> {
   const [restaurants, dishes, intents] = await Promise.all([
     loadJson<RestaurantRecord[]>(path.join(DATASET_DIR, 'restaurants.json')),
@@ -278,98 +181,41 @@ async function main(): Promise<void> {
     `Running ${selectedIntents.length} dataset intents + ${SYNTHETIC_CASES.length} synthetic cases against ${AGENT_BASE_URL}...`,
   );
 
-  let lastSessionId: string | undefined;
-
+  const deps: RunnerDeps = {
+    apiBaseUrl: API_BASE_URL,
+    agentBaseUrl: AGENT_BASE_URL,
+    dataset,
+    pricing: readPricing(process.env),
+  };
   const delayMs = process.env.EVAL_DELAY_MS ? Number(process.env.EVAL_DELAY_MS) : 1500;
-  for (const intent of selectedIntents) {
+  for (const evalCase of [...selectedIntents.map(intentToCase), ...SYNTHETIC_CASES.map(syntheticToCase)]) {
     if (delayMs > 0 && results.length > 0) {
-      await new Promise((r) => setTimeout(r, delayMs));
+      await realSleep(delayMs);
     }
-    try {
-      const token = await issueEvalToken(intent.profile);
-      await resetAgentState(token, lastSessionId);
-      const exec = await sendChatTurn(token, intent.text, intent.profile);
-      lastSessionId = exec.response.session_id;
-      const grade = gradeIntentCase(intent, exec, dataset);
-      results.push(grade);
-      console.log(
-        `[intent #${intent.id}] ${grade.passed ? 'PASS' : 'FAIL'} (${grade.latencyMs}ms, tools=${grade.toolCallsCount})`,
-      );
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      results.push({
-        id: `intent-${intent.id}`,
-        source: 'intent',
-        label: intent.text,
-        passed: false,
-        violations: [`runner_error: ${msg}`],
-        toolCallsCount: 0,
-        latencyMs: 0,
-        promptTokens: 0,
-        completionTokens: 0,
-        totalTokens: 0,
-        estimatedCostUsd: 0,
-      });
-      console.log(`[intent #${intent.id}] FAIL (runner_error: ${msg})`);
-    }
+    const grade = await runCase(evalCase, deps);
+    results.push(grade);
+    const notes = [...grade.violations, ...grade.attemptErrors.map((e) => `attempt error: ${e}`)];
+    console.log(
+      `[${evalCase.source} ${evalCase.id}] ${grade.outcome} (${grade.latencyMs}ms, tools=${grade.toolCallsCount}, attempts=${grade.attempts})${notes.length > 0 ? ` ${notes.join('; ')}` : ''}`,
+    );
   }
 
-  for (const syn of SYNTHETIC_CASES) {
-    if (delayMs > 0) {
-      await new Promise((r) => setTimeout(r, delayMs));
-    }
-    try {
-      const token = await issueEvalToken(syn.profile);
-      await resetAgentState(token, lastSessionId);
-      let sessionId: string | undefined;
-      const executions: TurnExecution[] = [];
-      for (const turn of syn.turns) {
-        const exec = await sendChatTurn(token, turn.message, syn.profile, sessionId);
-        sessionId = exec.response.session_id;
-        lastSessionId = sessionId;
-        executions.push(exec);
-      }
-      const grade = gradeSyntheticCase(syn, executions, dataset);
-      results.push(grade);
-      console.log(
-        `[synthetic ${syn.id}] ${grade.passed ? 'PASS' : 'FAIL'} (${grade.latencyMs}ms, tools=${grade.toolCallsCount})`,
-      );
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      results.push({
-        id: syn.id,
-        source: 'synthetic',
-        label: syn.name,
-        passed: false,
-        violations: [`runner_error: ${msg}`],
-        toolCallsCount: 0,
-        latencyMs: 0,
-        promptTokens: 0,
-        completionTokens: 0,
-        totalTokens: 0,
-        estimatedCostUsd: 0,
-      });
-      console.log(`[synthetic ${syn.id}] FAIL (runner_error: ${msg})`);
-    }
-  }
-
-  const report = computeEvalReport(AGENT_BASE_URL, results);
+  const report = computeEvalReport(AGENT_BASE_URL, results, deps.pricing);
   const md = formatMarkdownReport(report);
 
   await fs.mkdir(REPORTS_DIR, { recursive: true });
-  const jsonPath = path.join(REPORTS_DIR, 'latest.json');
-  const mdPath = path.join(REPORTS_DIR, 'latest.md');
+  const baseName = reportBaseName(selectedIntents.length, intents.length);
+  const jsonPath = path.join(REPORTS_DIR, `${baseName}.json`);
+  const mdPath = path.join(REPORTS_DIR, `${baseName}.md`);
   await Promise.all([
     fs.writeFile(jsonPath, JSON.stringify(report, null, 2), 'utf-8'),
     fs.writeFile(mdPath, md, 'utf-8'),
   ]);
 
-  console.log(`\nEval complete: ${report.passedCases}/${report.totalCases} passed (${(report.passRate * 100).toFixed(1)}%)`);
+  console.log(`\nEval complete: ${report.passedCases}/${report.totalCases} passed, ${report.failedCases} failed, ${report.upstreamErrorCases} upstream errors`);
   console.log(`Reports written to:\n  - ${jsonPath}\n  - ${mdPath}`);
 
-  if (report.failedCases > 0 && process.env.EVAL_ALLOW_FAIL !== 'true') {
-    process.exitCode = 1;
-  }
+  process.exitCode = evalExitCode(report, process.env.EVAL_ALLOW_FAIL === 'true');
 }
 
 main().catch((err) => {

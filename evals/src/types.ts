@@ -79,6 +79,14 @@ export interface SyntheticCase {
   turns: SyntheticTurn[];
 }
 
+export interface EvalCase {
+  id: string | number;
+  source: 'intent' | 'synthetic';
+  label: string;
+  profile: IntentProfile;
+  turns: SyntheticTurn[];
+}
+
 export type AgentPhase =
   | 'idle'
   | 'clarifying'
@@ -92,6 +100,7 @@ export interface AgentToolCall {
   args?: Record<string, unknown>;
   result?: unknown;
   error?: string;
+  error_code?: string;
   ok?: boolean;
   duration_ms?: number;
 }
@@ -126,18 +135,38 @@ export interface TurnExecution {
   latencyMs: number;
 }
 
+export interface ToolTraceEntry {
+  turn: number;
+  name: string;
+  ok: boolean;
+  error_code?: string;
+}
+
+export interface Pricing {
+  model: string;
+  inputUsdPer1M: number;
+  outputUsdPer1M: number;
+}
+
+/** upstream_error: every attempt ended in a 5xx or a dropped connection, so nothing was graded. */
+export type CaseOutcome = 'passed' | 'failed' | 'upstream_error';
+
 export interface CaseGradeResult {
   id: string | number;
   source: 'intent' | 'synthetic';
   label: string;
-  passed: boolean;
+  outcome: CaseOutcome;
   violations: string[];
+  attempts: number;
+  attemptErrors: string[];
+  models: string[];
   toolCallsCount: number;
+  toolTrace: ToolTraceEntry[];
   latencyMs: number;
   promptTokens: number;
   completionTokens: number;
   totalTokens: number;
-  estimatedCostUsd: number;
+  estimatedCostUsd: number | null;
 }
 
 export interface EvalReport {
@@ -146,15 +175,21 @@ export interface EvalReport {
   totalCases: number;
   passedCases: number;
   failedCases: number;
+  upstreamErrorCases: number;
+  completedCases: number;
+  casesWithoutModelCall: number;
   passRate: number;
-  constraintViolationRate: number;
-  avgToolCalls: number;
-  meanLatencyMs: number;
-  p50LatencyMs: number;
-  p95LatencyMs: number;
+  passRateCompleted: number | null;
+  constraintViolationRate: number | null;
+  avgToolCalls: number | null;
+  meanLatencyMs: number | null;
+  p50LatencyMs: number | null;
+  p95LatencyMs: number | null;
+  models: string[];
+  pricing: Pricing | null;
   totalPromptTokens: number;
   totalCompletionTokens: number;
   totalTokens: number;
-  totalEstimatedCostUsd: number;
+  totalEstimatedCostUsd: number | null;
   cases: CaseGradeResult[];
 }

@@ -5,11 +5,11 @@ import { describe, expect, it } from 'vitest';
 import {
   buildDatasetIndex,
   computeEvalReport,
-  estimateTokenCostUsd,
   formatMarkdownReport,
-  gradeIntentCase,
-  gradeSyntheticCase,
+  gradeCase,
   gradeTurn,
+  intentToCase,
+  syntheticToCase,
 } from '../grader.js';
 import type {
   AgentChatResponse,
@@ -299,9 +299,9 @@ describe('deterministic grader', () => {
       ],
     };
 
-    const g1 = gradeIntentCase(intent, { message: intent.text, response: makeResponse(), latencyMs: 120 }, dataset);
-    const g2 = gradeSyntheticCase(
-      syn,
+    const g1 = gradeCase(intentToCase(intent), [{ message: intent.text, response: makeResponse(), latencyMs: 120 }], dataset, null);
+    const g2 = gradeCase(
+      syntheticToCase(syn),
       [
         { message: 'Order idli', response: makeResponse(), latencyMs: 100 },
         {
@@ -314,17 +314,15 @@ describe('deterministic grader', () => {
         },
       ],
       dataset,
+      null,
     );
 
-    const report = computeEvalReport('http://localhost:3003', [g1, g2]);
+    const report = computeEvalReport('http://localhost:3003', [g1, g2], null);
     expect(report.totalCases).toBe(2);
     expect(report.passedCases).toBe(2);
     expect(report.passRate).toBe(1);
     expect(report.p50LatencyMs).toBe(120);
     expect(report.p95LatencyMs).toBe(300);
-
-    const cost = estimateTokenCostUsd(1000, 500, { inputUsdPer1M: 0.1, outputUsdPer1M: 0.4 });
-    expect(cost).toBe(0.0003);
 
     const md = formatMarkdownReport(report);
     expect(md).toContain('# Twiggy Genie Eval Report');
