@@ -1,4 +1,4 @@
-import { GoogleGenAI, type FunctionDeclaration, type Schema } from '@google/genai';
+import type { FunctionDeclaration, Schema } from '@google/genai';
 import type { LlmClientLike, LlmTurnInput, LlmTurnOutput, McpToolDefinition } from './types.js';
 
 const UNSUPPORTED_SCHEMA_KEYS = new Set([
@@ -69,31 +69,61 @@ export function createGemmaClient(options?: {
     throw new Error('GEMINI_API_KEY (or GOOGLE_API_KEY) is required for Gemma 4 client.');
   }
 
-  const ai = new GoogleGenAI({ apiKey });
-
   return {
     async generate(input: LlmTurnInput): Promise<LlmTurnOutput> {
       const modelsToTry = [model, ...fallbackModels];
       let activeModel = model;
-      let response: Awaited<ReturnType<typeof ai.models.generateContent>> | undefined;
+      let data:
+        | {
+            candidates?: Array<{
+              content?: {
+                parts?: Array<Record<string, unknown>>;
+              };
+            }>;
+            usageMetadata?: {
+              promptTokenCount?: number;
+              candidatesTokenCount?: number;
+              totalTokenCount?: number;
+            };
+          }
+        | undefined;
       let lastErr: unknown;
+
+      const bodyPayload = JSON.stringify({
+        systemInstruction: { parts: [{ text: input.systemInstruction }] },
+        contents: input.contents,
+        generationConfig: { temperature: 0 },
+        ...(input.tools.length > 0
+          ? { tools: [{ functionDeclarations: toFunctionDeclarations(input.tools) }] }
+          : {}),
+      });
 
       outer: for (const candidateModel of modelsToTry) {
         activeModel = candidateModel;
         for (let attempt = 0; attempt < 2; attempt++) {
           try {
-            response = await ai.models.generateContent({
-              model: candidateModel,
-              contents: input.contents,
-              config: {
-                systemInstruction: input.systemInstruction,
-                temperature: 0,
-                tools:
-                  input.tools.length > 0
-                    ? [{ functionDeclarations: toFunctionDeclarations(input.tools) }]
-                    : undefined,
+            const res = await fetch(
+              `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(candidateModel)}:generateContent?key=${encodeURIComponent(apiKey)}`,
+              {
+                method: 'POST',
+                headers: { 'content-type': 'application/json' },
+                body: bodyPayload,
               },
-            });
+            );
+            if (!res.ok) {
+              const errBody = await res.text().catch(() => '');
+              const isTransient = res.status === 503 || res.status === 429;
+              const err = new Error(`Google AI Studio ${res.status} (${candidateModel}): ${errBody}`);
+              if (!isTransient) {
+                throw err;
+              }
+              lastErr = err;
+              if (attempt === 0) {
+                await new Promise((r) => setTimeout(r, 1000));
+              }
+              continue;
+            }
+            data = (await res.json()) as typeof data;
             break outer;
           } catch (err) {
             lastErr = err;
@@ -108,28 +138,36 @@ export function createGemmaClient(options?: {
           }
         }
       }
-      if (!response) {
+      if (!data) {
         throw lastErr;
       }
 
-      const functionCalls = (response.functionCalls ?? []).map((fc) => ({
-        name: fc.name ?? '',
-        args: (fc.args ?? {}) as Record<string, unknown>,
-      }));
+      const rawParts = data.candidates?.[0]?.content?.parts ?? [];
+      const functionCalls: Array<{ name: string; args: Record<string, unknown> }> = [];
+      const textChunks: string[] = [];
 
-      const usageMeta = response.usageMetadata;
+      for (const p of rawParts) {
+        if (typeof p.text === 'string') {
+          textChunks.push(p.text);
+        }
+        const fc = p.functionCall as { name?: string; args?: Record<string, unknown> } | undefined;
+        if (fc && typeof fc.name === 'string') {
+          functionCalls.push({
+            name: fc.name,
+            args: fc.args ?? {},
+          });
+        }
+      }
+
+      const usageMeta = data.usageMetadata;
       const promptTokens = usageMeta?.promptTokenCount ?? 0;
       const completionTokens = usageMeta?.candidatesTokenCount ?? 0;
       const totalTokens = usageMeta?.totalTokenCount ?? promptTokens + completionTokens;
 
-      const rawParts = response.candidates?.[0]?.content?.parts as
-        | Array<Record<string, unknown>>
-        | undefined;
-
       return {
-        text: response.text ?? undefined,
+        text: textChunks.length > 0 ? textChunks.join('') : undefined,
         functionCalls,
-        ...(rawParts ? { rawParts } : {}),
+        ...(rawParts.length > 0 ? { rawParts } : {}),
         usage: {
           prompt_tokens: promptTokens,
           completion_tokens: completionTokens,
