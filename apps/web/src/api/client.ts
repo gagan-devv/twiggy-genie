@@ -122,4 +122,33 @@ export const apiClient = {
       body: JSON.stringify({ session_id: sessionId }),
     });
   },
+
+  async transcribeVoice(
+    token: string,
+    blob: Blob,
+    durationSeconds?: number,
+  ): Promise<{ transcript: string; language_code: string | null }> {
+    const form = new FormData();
+    form.append('file', blob, 'recording.webm');
+    if (durationSeconds !== undefined) {
+      form.append('duration_seconds', String(Math.ceil(durationSeconds)));
+    }
+    const res = await fetch('/api/voice/transcribe', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}` },
+      body: form,
+    });
+    const body = (await res.json().catch(() => ({}))) as {
+      transcript?: string;
+      language_code?: string | null;
+      error?: { message?: string };
+    };
+    if (!res.ok) {
+      throw new Error(body.error?.message ?? `Transcription failed (${res.status})`);
+    }
+    return {
+      transcript: body.transcript ?? '',
+      language_code: body.language_code ?? null,
+    };
+  },
 };

@@ -98,7 +98,7 @@ export function App() {
       {error && <div className="error-banner global-error">{error}</div>}
 
       <main className="main-grid">
-        <ChatPanel messages={messages} sending={sending} onSend={handleSend} />
+        <ChatPanel messages={messages} sending={sending} onSend={handleSend} token={token} />
         <CartOrderSidebar
           cart={cart}
           pendingConfirmation={pendingConfirmation}

@@ -461,4 +461,44 @@ describe('Twiggy Commerce API integration', () => {
     expect(secondCancel.status).toBe(409);
     expect((await secondCancel.json()).error.code).toBe('ORDER_CANNOT_CANCEL');
   });
+
+  it('transcribes voice via POST /api/voice/transcribe and rejects >30s audio', async () => {
+    const mockedApp = createApp(db, {
+      transcribeAudio: async ({ file }) => {
+        expect(file.name).toBe('clip.webm');
+        return { transcript: 'ek masala dosa bhej do', language_code: 'hi-IN' };
+      },
+    });
+
+    const tokenRes = await mockedApp.request('/api/eval/token', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ diet: 'veg', city: 'Bengaluru' }),
+    });
+    const { token } = await tokenRes.json();
+
+    const okForm = new FormData();
+    okForm.append('file', new File([new Uint8Array([1, 2, 3])], 'clip.webm', { type: 'audio/webm' }));
+    okForm.append('duration_seconds', '5');
+    const okRes = await mockedApp.request('/api/voice/transcribe', {
+      method: 'POST',
+      headers: { authorization: `Bearer ${token}` },
+      body: okForm,
+    });
+    expect(okRes.status).toBe(200);
+    expect(await okRes.json()).toEqual({
+      transcript: 'ek masala dosa bhej do',
+      language_code: 'hi-IN',
+    });
+
+    const longForm = new FormData();
+    longForm.append('file', new File([new Uint8Array([1, 2, 3])], 'long.webm', { type: 'audio/webm' }));
+    longForm.append('duration_seconds', '35');
+    const longRes = await mockedApp.request('/api/voice/transcribe', {
+      method: 'POST',
+      headers: { authorization: `Bearer ${token}` },
+      body: longForm,
+    });
+    expect(longRes.status).toBe(400);
+  });
 });

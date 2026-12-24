@@ -23,6 +23,11 @@ import { requireAuth, type AuthVariables } from './auth/middleware.js';
 import { AuthService } from './auth/service.js';
 import { CommerceService } from './commerce/service.js';
 import type { Database } from './db/client.js';
+import { transcribeWithSarvam, type TranscribeAudioFn } from './voice/sarvam.js';
+
+export interface CreateAppOptions {
+  transcribeAudio?: TranscribeAudioFn;
+}
 
 function parseOrThrow<T>(schema: z.ZodType<T, z.ZodTypeDef, unknown>, data: unknown): T {
   const result = schema.safeParse(data);
@@ -34,10 +39,12 @@ function parseOrThrow<T>(schema: z.ZodType<T, z.ZodTypeDef, unknown>, data: unkn
   return result.data;
 }
 
-export function createApp(db: Database): Hono<{ Variables: AuthVariables }> {
+export function createApp(db: Database, options?: CreateAppOptions): Hono<{ Variables: AuthVariables }> {
   const app = new Hono<{ Variables: AuthVariables }>();
   const authService = new AuthService(db);
   const commerce = new CommerceService(db);
+  const transcribeFn: TranscribeAudioFn =
+    options?.transcribeAudio ?? ((params) => transcribeWithSarvam(params));
 
   // Sliding-window rate limit for public /eval/token (60 req / 60s per IP)
   const evalTokenHits = new Map<string, number[]>();
@@ -251,6 +258,37 @@ export function createApp(db: Database): Hono<{ Variables: AuthVariables }> {
     const order = await commerce.cancelOrder(sub, order_id, reason);
     return c.json(order);
   });
+
+  // Voice transcription route (both /voice/transcribe for Caddy-stripped /api/* and /api/voice/transcribe)
+  const handleVoiceTranscribe = async (c: import('hono').Context) => {
+    const form = await c.req.formData();
+    const file = form.get('file');
+    if (!(file instanceof File)) {
+      throw new AppError(ERROR_CODES.VALIDATION_ERROR, 'Missing multipart audio field "file"');
+    }
+    const durationRaw = form.get('duration_seconds');
+    if (typeof durationRaw === 'string' && durationRaw.trim() !== '') {
+      const duration = Number(durationRaw);
+      if (Number.isFinite(duration) && duration > 30) {
+        throw new AppError(
+          ERROR_CODES.VALIDATION_ERROR,
+          'Audio duration exceeds 30 seconds limit',
+        );
+      }
+    }
+    const modeRaw = form.get('mode');
+    const mode =
+      modeRaw === 'transcribe' || modeRaw === 'codemix' || modeRaw === 'translate'
+        ? modeRaw
+        : 'codemix';
+    const langRaw = form.get('language_code');
+    const languageCode = typeof langRaw === 'string' && langRaw.trim() ? langRaw.trim() : 'unknown';
+
+    const result = await transcribeFn({ file, mode, languageCode });
+    return c.json(result);
+  };
+  app.post('/voice/transcribe', requireAuth, handleVoiceTranscribe);
+  app.post('/api/voice/transcribe', requireAuth, handleVoiceTranscribe);
 
   return app;
 }
