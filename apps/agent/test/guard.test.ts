@@ -548,7 +548,7 @@ const LIMIT_EXAMPLES: Array<[string, Limits]> = [
   // Shares of one order set nothing; people do
   ['two non-veg meals and one veg meal under 900', { max_total: 900 }],
   ['half veg half non-veg platter', {}],
-  ['we are 3 nonveg and 1 veg', { diet: 'veg' }],
+  ['we are 3 nonveg and 1 veg', { diet: 'veg', dish_diet: 'nonveg' }],
   ["I don't mind non veg", { dish_diet: 'nonveg' }],
   ['no I want non veg', { dish_diet: 'nonveg' }],
   ['no onion nonveg biryani', { dish_diet: 'nonveg' }],
