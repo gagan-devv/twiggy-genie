@@ -295,6 +295,20 @@ describe('runAgentTurn & HTTP /agent/chat', () => {
       },
     };
 
+    // add_to_cart is refused for a dish the session has not loaded from a menu
+    session.dishesById.set('D0002', {
+      id: 'D0002',
+      restaurant_id: 'R001',
+      name: 'Paneer Biryani',
+      veg_type: 'veg',
+      jain_friendly: false,
+      spice_level: 2,
+      allergens: ['dairy'],
+      price: 250,
+      prep_minutes: 15,
+      rating: 4.4,
+    });
+
     let step = 0;
     const llm: LlmClientLike = {
       generate: async () => {
@@ -340,6 +354,7 @@ describe('runAgentTurn & HTTP /agent/chat', () => {
       mcp,
       llm,
     });
+    expect(turn1.tool_calls.find((c) => c.name === 'add_to_cart')?.ok).toBe(true);
     expect(turn1.state.phase).toBe('reconfirming_high_value');
     expect(turn1.state.pending_confirmation?.confirmation_id).toBe(preview.confirmation_id);
 
