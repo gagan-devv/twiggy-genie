@@ -101,7 +101,7 @@ docker rm -f twiggy-test-pg
 | API (`3001`) | `POST /orders/preview`, `POST /orders`, `GET /orders*`, `POST /orders/:id/cancel` | Bearer JWT | Preview (`confirmation_id`), place, track lifecycle, & cancel orders. Cancel acts on the order in the path |
 | API (`3001`) | `POST /api/voice/transcribe` | Bearer JWT | Sarvam `saaras:v4` STT (<=30s audio). A provider error is answered with a short plain message |
 | MCP (`3002`) | `POST/GET/DELETE /mcp`, `GET /health` | Bearer JWT | Streamable HTTP MCP server. With `MCP_STATELESS=true` (the compose default) only `POST` is served; `GET` and `DELETE` need a session and return `400` |
-| Agent (`3003`) | `POST /agent/chat`, `POST /agent/reset`, `GET /health` | Bearer JWT | Gemma 4 multi-turn concierge loop. Errors are JSON `{ error: { code, message } }`: `503 MODEL_UNAVAILABLE` (nothing was changed; the body also has `session_id` beside `error`, to go on with the same session), `500 INTERNAL_ERROR` |
+| Agent (`3003`) | `POST /agent/chat`, `POST /agent/reset`, `GET /health` | Bearer JWT | Gemma 4 multi-turn concierge loop. Errors are JSON `{ error: { code, message } }`: `503 MODEL_UNAVAILABLE` (nothing was changed), `500 INTERNAL_ERROR` (anything unexpected). Once the session exists, both also have `session_id` beside `error`, to go on with the same session and the limits stated in it |
 
 The 8 MCP tools on `/mcp`:
 `search_restaurants`, `get_menu`, `add_to_cart`, `view_cart`, `preview_order`, `place_order`, `track_order`, `cancel_order`.
