@@ -49,10 +49,48 @@ export function toFunctionDeclarations(tools: McpToolDefinition[]): FunctionDecl
   }));
 }
 
+/** The model could not be reached or did not answer. Its message never holds the API key. */
+export class ModelUnavailableError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'ModelUnavailableError';
+  }
+}
+
+/** Removes API keys from text that goes into an error or a log: the model key travels in the request URL. */
+export function redactSecrets(text: string, secrets: Array<string | undefined> = []): string {
+  let out = text;
+  for (const secret of [...secrets, process.env.GEMINI_API_KEY, process.env.GOOGLE_API_KEY]) {
+    if (secret) out = out.split(secret).join('[redacted]');
+  }
+  return out.replace(/([?&]key=)[^&\s"']+/gi, '$1[redacted]');
+}
+
+const GENERATE_BUDGET_MS = 45_000;
+const ATTEMPT_TIMEOUT_MS = 20_000;
+const RETRY_PAUSE_MS = 1000;
+
+type GenerateResponse = {
+  candidates?: Array<{
+    content?: {
+      parts?: Array<Record<string, unknown>>;
+    };
+  }>;
+  usageMetadata?: {
+    promptTokenCount?: number;
+    candidatesTokenCount?: number;
+    totalTokenCount?: number;
+  };
+};
+
 export function createGemmaClient(options?: {
   apiKey?: string;
   model?: string;
   fallbackModel?: string;
+  /** For tests: replaces the global fetch, the pause between attempts and the clock. */
+  fetch?: typeof fetch;
+  sleep?: (ms: number) => Promise<void>;
+  now?: () => number;
 }): LlmClientLike {
   const apiKey = options?.apiKey ?? process.env.GEMINI_API_KEY ?? process.env.GOOGLE_API_KEY;
   const model = options?.model ?? process.env.GEMMA_MODEL ?? 'gemma-4-31b-it';
@@ -64,30 +102,23 @@ export function createGemmaClient(options?: {
     .split(',')
     .map((s) => s.trim())
     .filter((s) => s.length > 0 && s !== model);
+  const sleep = options?.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+  const now = options?.now ?? Date.now;
 
   if (!apiKey) {
     throw new Error('GEMINI_API_KEY (or GOOGLE_API_KEY) is required for Gemma 4 client.');
   }
 
+  const clean = (text: string) => redactSecrets(text, [apiKey]).slice(0, 300);
+
   return {
     async generate(input: LlmTurnInput): Promise<LlmTurnOutput> {
+      const fetchFn = options?.fetch ?? fetch;
       const modelsToTry = [model, ...fallbackModels];
       let activeModel = model;
-      let data:
-        | {
-            candidates?: Array<{
-              content?: {
-                parts?: Array<Record<string, unknown>>;
-              };
-            }>;
-            usageMetadata?: {
-              promptTokenCount?: number;
-              candidatesTokenCount?: number;
-              totalTokenCount?: number;
-            };
-          }
-        | undefined;
-      let lastErr: unknown;
+      let data: GenerateResponse | undefined;
+      let lastFailure = 'no attempt was made';
+      const deadline = now() + GENERATE_BUDGET_MS;
 
       const bodyPayload = JSON.stringify({
         systemInstruction: { parts: [{ text: input.systemInstruction }] },
@@ -101,46 +132,49 @@ export function createGemmaClient(options?: {
       outer: for (const candidateModel of modelsToTry) {
         activeModel = candidateModel;
         for (let attempt = 0; attempt < 2; attempt++) {
+          const remaining = deadline - now();
+          if (remaining <= 0) break outer;
+
+          // Timeout and 404 (model gone): the same model will not do better, go to the next one.
+          let nextModel = false;
+          let fatal = false;
           try {
-            const res = await fetch(
+            const res = await fetchFn(
               `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(candidateModel)}:generateContent?key=${encodeURIComponent(apiKey)}`,
               {
                 method: 'POST',
                 headers: { 'content-type': 'application/json' },
                 body: bodyPayload,
-                signal: AbortSignal.timeout(20_000),
+                signal: AbortSignal.timeout(Math.min(ATTEMPT_TIMEOUT_MS, remaining)),
               },
             );
-            if (!res.ok) {
-              const errBody = await res.text().catch(() => '');
-              const isTransient = res.status === 503 || res.status === 429;
-              const err = new Error(`Google AI Studio ${res.status} (${candidateModel}): ${errBody}`);
-              if (!isTransient) {
-                throw err;
-              }
-              lastErr = err;
-              if (attempt === 0) {
-                await new Promise((r) => setTimeout(r, 1000));
-              }
-              continue;
+            if (res.ok) {
+              data = (await res.json()) as GenerateResponse;
+              break outer;
             }
-            data = (await res.json()) as typeof data;
-            break outer;
+            const errBody = await res.text().catch(() => '');
+            lastFailure = clean(`Google AI Studio ${res.status} (${candidateModel}): ${errBody}`);
+            nextModel = res.status === 404;
+            fatal = res.status < 500 && res.status !== 429 && res.status !== 404;
           } catch (err) {
-            lastErr = err;
-            const msg = err instanceof Error ? err.message : String(err);
-            const isTransient = msg.includes('503') || msg.includes('429') || msg.includes('UNAVAILABLE');
-            if (!isTransient) {
-              throw err;
-            }
-            if (attempt === 0) {
-              await new Promise((r) => setTimeout(r, 1000));
-            }
+            const name = err instanceof Error ? err.name : '';
+            const isTimeout = name === 'TimeoutError' || name === 'AbortError';
+            const detail = err instanceof Error ? err.message : String(err);
+            lastFailure = clean(
+              isTimeout ? `timed out (${candidateModel})` : `connection failed (${candidateModel}): ${detail}`,
+            );
+            nextModel = isTimeout;
+          }
+          if (fatal) break outer;
+          if (nextModel) break;
+          if (attempt === 0) {
+            const pause = Math.min(RETRY_PAUSE_MS, deadline - now());
+            if (pause > 0) await sleep(pause);
           }
         }
       }
       if (!data) {
-        throw lastErr;
+        throw new ModelUnavailableError(`Model call failed: ${lastFailure}`);
       }
 
       const rawParts = data.candidates?.[0]?.content?.parts ?? [];
