@@ -10,6 +10,7 @@ import {
   isDishAllowedForDiet,
 } from '@twiggy/shared';
 import { z } from 'zod';
+import type { Diet } from '@twiggy/shared';
 import type { AgentSession } from './types.js';
 
 const EmptyObjectSchema = z.object({});
@@ -37,6 +38,8 @@ export interface ToolGuardContext {
   session: AgentSession;
   turnHasExplicitConfirmation: boolean;
   turnHasExplicitHighValueConfirmation?: boolean;
+  /** `dish_diet` of this turn's constraint patch: also checked on dishes added in this turn. */
+  turnDishDiet?: Diet;
 }
 
 export type ToolGuardResult =
