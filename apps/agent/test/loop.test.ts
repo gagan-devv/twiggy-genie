@@ -419,7 +419,7 @@ describe('B7: the cart is loaded at the start of every turn', () => {
 
     expect(calls).not.toContain('place_order');
     expect(res.tool_calls).toEqual([
-      expect.objectContaining({ name: 'place_order', ok: false, error_code: 'CONFIRMATION_NOT_FOUND' }),
+      expect.objectContaining({ name: 'place_order', ok: false, error_code: 'CONFIRMATION_REQUIRED' }),
     ]);
     expect(res.state.pending_confirmation).toBeNull();
     expect(res.state.order).toBeNull();
@@ -841,5 +841,270 @@ describe('budget remark, dish diet and delivery area', () => {
     expect(buildSystemPrompt(session)).not.toMatch(/dish_diet_this_turn/);
     // The second turn never carries the first turn's dish diet.
     expect(inputs[1]?.systemInstruction).not.toMatch(/dish_diet_this_turn/);
+  });
+});
+
+describe('P1: total first, then the order', () => {
+  const PREVIEW2: OrderPreview = { ...PREVIEW, confirmation_id: '77777777-7777-4777-8777-777777777777' };
+  const HIGH: OrderPreview = { ...PREVIEW, total_inr: 2655, requires_reconfirmation: true };
+  const HIGH2: OrderPreview = { ...HIGH, confirmation_id: PREVIEW2.confirmation_id };
+
+  function placeRefused(res: AgentChatResponse) {
+    return res.tool_calls.filter((t) => t.name === 'place_order').map((t) => t.error_code ?? 'ok');
+  }
+
+  it.each(['yes', 'place the order', 'order kar do'])(
+    'does not place an order in the turn that made its preview: "%s"',
+    async (message) => {
+      const session = newSession('p1-first');
+      const { mcp, calls } = makeMcp({ preview_order: () => ok(PREVIEW), place_order: () => ok(ORDER) }, CART);
+      const { llm } = makeLlm([
+        call('preview_order'),
+        call('place_order', { confirmation_id: PREVIEW.confirmation_id }),
+        { text: 'The total is ₹555. Shall I place it?' },
+        call('place_order', { confirmation_id: PREVIEW.confirmation_id }),
+        { text: 'Order placed.' },
+      ]);
+
+      const first = await runAgentTurn({ session, message, mcp, llm });
+
+      expect(calls).not.toContain('place_order');
+      expect(placeRefused(first)).toEqual(['CONFIRMATION_REQUIRED']);
+      expect(first.state.phase).toBe('confirming');
+      expect(first.state.order).toBeNull();
+      expect(first.reply).toContain('₹555');
+
+      const second = await runAgentTurn({ session, message: 'yes', mcp, llm });
+
+      expect(second.state.phase).toBe('ordered');
+      expect(second.state.order?.id).toBe(ORDER.id);
+    },
+  );
+
+  it('refuses when the model changes the cart and previews again before place_order', async () => {
+    const session = newSession('p1-changed');
+    session.cart = CART;
+    session.pendingConfirmation = PREVIEW;
+    let serverCart = CART;
+    const cart2: CartView = { ...CART, cart_hash: 'hash-2', total_inr: 805 };
+    const preview2: OrderPreview = { ...PREVIEW2, cart_hash: 'hash-2', total_inr: 805 };
+    const { mcp, calls } = makeMcp({
+      view_cart: () => ok(serverCart),
+      add_to_cart: () => ok((serverCart = cart2)),
+      preview_order: () => ok(preview2),
+      place_order: () => ok(ORDER),
+    });
+    const { llm } = makeLlm([
+      call('add_to_cart', { dish_id: DISH.id, quantity: 1 }),
+      call('preview_order'),
+      call('place_order', { confirmation_id: preview2.confirmation_id }),
+      { text: 'I added one more. Shall I place it?' },
+      call('place_order', { confirmation_id: preview2.confirmation_id }),
+      { text: 'Order placed.' },
+    ]);
+
+    const first = await runAgentTurn({ session, message: 'yes', mcp, llm });
+
+    expect(calls).not.toContain('place_order');
+    expect(placeRefused(first)).toEqual(['CONFIRMATION_REQUIRED']);
+    expect(first.state.phase).toBe('confirming');
+    expect(first.reply).toContain('₹805');
+
+    const second = await runAgentTurn({ session, message: 'yes', mcp, llm });
+    expect(second.state.phase).toBe('ordered');
+  });
+
+  it('refuses when the model only previews again before place_order', async () => {
+    const session = newSession('p1-again');
+    session.pendingConfirmation = PREVIEW;
+    const { mcp, calls } = makeMcp({ preview_order: () => ok(PREVIEW2), place_order: () => ok(ORDER) }, CART);
+    const { llm } = makeLlm([
+      call('preview_order'),
+      call('place_order', { confirmation_id: PREVIEW2.confirmation_id }),
+      { text: 'Shall I place it?' },
+    ]);
+
+    const res = await runAgentTurn({ session, message: 'yes', mcp, llm });
+
+    expect(calls).not.toContain('place_order');
+    expect(placeRefused(res)).toEqual(['CONFIRMATION_REQUIRED']);
+    expect(res.state.pending_confirmation?.confirmation_id).toBe(PREVIEW2.confirmation_id);
+  });
+
+  it.each(['CONFIRMATION_EXPIRED', 'CART_MODIFIED'])(
+    'after %s a preview made in the same turn waits for the next "yes"',
+    async (code) => {
+      const session = newSession('p1-expired');
+      session.pendingConfirmation = PREVIEW;
+      const placed: string[] = [];
+      const { mcp } = makeMcp(
+        {
+          preview_order: () => ok(PREVIEW2),
+          place_order: (args) => {
+            placed.push(String(args.confirmation_id));
+            return args.confirmation_id === PREVIEW.confirmation_id ? toolError(code, 'no longer valid') : ok(ORDER);
+          },
+        },
+        CART,
+      );
+      const { llm } = makeLlm([
+        call('place_order', { confirmation_id: PREVIEW.confirmation_id }),
+        call('preview_order'),
+        call('place_order', { confirmation_id: PREVIEW2.confirmation_id }),
+        { text: 'The earlier summary was no longer valid. The total is ₹555. Shall I place it?' },
+        call('place_order', { confirmation_id: PREVIEW2.confirmation_id }),
+        { text: 'Order placed.' },
+      ]);
+
+      const first = await runAgentTurn({ session, message: 'yes', mcp, llm });
+
+      expect(placed).toEqual([PREVIEW.confirmation_id]);
+      expect(placeRefused(first)).toEqual([code, 'CONFIRMATION_REQUIRED']);
+      expect(first.state.phase).toBe('confirming');
+
+      const second = await runAgentTurn({ session, message: 'yes', mcp, llm });
+
+      expect(placed).toEqual([PREVIEW.confirmation_id, PREVIEW2.confirmation_id]);
+      expect(second.state.phase).toBe('ordered');
+    },
+  );
+
+  it('over Rs 2000: a preview made in the turn of the "yes" is not placed, the next "yes" places it', async () => {
+    const session = newSession('p1-high');
+    const placedArgs: Array<Record<string, unknown>> = [];
+    const { mcp } = makeMcp(
+      {
+        preview_order: () => ok(HIGH),
+        place_order: (args) => {
+          placedArgs.push(args);
+          return ok(ORDER);
+        },
+      },
+      CART,
+    );
+    const { llm } = makeLlm([
+      call('preview_order'),
+      call('place_order', { confirmation_id: HIGH.confirmation_id }),
+      { text: 'The total is ₹2655, which is over ₹2000. Do you want me to place it?' },
+      call('place_order', { confirmation_id: HIGH.confirmation_id }),
+      { text: 'Order placed.' },
+    ]);
+
+    const first = await runAgentTurn({ session, message: 'yes', mcp, llm });
+
+    expect(placedArgs).toEqual([]);
+    expect(placeRefused(first)).toEqual(['CONFIRMATION_REQUIRED']);
+    expect(first.state.phase).toBe('reconfirming_high_value');
+
+    const second = await runAgentTurn({ session, message: 'yes', mcp, llm });
+
+    expect(second.state.phase).toBe('ordered');
+    expect(placedArgs).toEqual([expect.objectContaining({ confirm_high_value: true })]);
+  });
+
+  it('over Rs 2000: a preview that replaces the shown one in the turn of the "yes" is not placed', async () => {
+    const session = newSession('p1-high-replaced');
+    session.pendingConfirmation = HIGH;
+    session.highValuePromptShown = true;
+    const { mcp, calls } = makeMcp({ preview_order: () => ok(HIGH2), place_order: () => ok(ORDER) }, CART);
+    const { llm } = makeLlm([
+      call('preview_order'),
+      call('place_order', { confirmation_id: HIGH2.confirmation_id }),
+      { text: 'The total is ₹2655. Do you want me to place this high-value order?' },
+      call('place_order', { confirmation_id: HIGH2.confirmation_id }),
+      { text: 'Order placed.' },
+    ]);
+
+    const first = await runAgentTurn({ session, message: 'yes', mcp, llm });
+
+    expect(calls).not.toContain('place_order');
+    expect(placeRefused(first)).toEqual(['CONFIRMATION_REQUIRED']);
+    expect(first.state.phase).toBe('reconfirming_high_value');
+
+    const second = await runAgentTurn({ session, message: 'yes', mcp, llm });
+    expect(second.state.phase).toBe('ordered');
+  });
+
+  it('forgets that the high-value question was shown when the preview is cancelled', async () => {
+    const session = newSession('p1-high-cancel');
+    session.pendingConfirmation = HIGH;
+    session.highValuePromptShown = true;
+    const { mcp } = makeMcp({}, CART);
+
+    const res = await runAgentTurn({ session, message: 'no', mcp, llm: makeLlm([]).llm });
+
+    expect(res.state.pending_confirmation).toBeNull();
+    expect(session.highValuePromptShown).toBe(false);
+  });
+
+  it('forgets that the high-value question was shown when the cart changed outside the chat', async () => {
+    const session = newSession('p1-high-stale');
+    session.pendingConfirmation = HIGH;
+    session.highValuePromptShown = true;
+    const { mcp } = makeMcp({}, { ...CART, cart_hash: 'hash-2' });
+
+    await runAgentTurn({ session, message: 'what is in my cart', mcp, llm: makeLlm([{ text: 'Two biryanis.' }]).llm });
+
+    expect(session.pendingConfirmation).toBeNull();
+    expect(session.highValuePromptShown).toBe(false);
+  });
+
+  it('a confirmation kept after place_order gave no answer works with the next "yes"', async () => {
+    const session = newSession('p1-kept');
+    session.pendingConfirmation = PREVIEW;
+    let attempts = 0;
+    const { mcp } = makeMcp(
+      {
+        place_order: () => {
+          attempts += 1;
+          if (attempts === 1) throw new Error('socket hang up');
+          return ok(ORDER);
+        },
+      },
+      CART,
+    );
+    const { llm } = makeLlm([
+      call('place_order', { confirmation_id: PREVIEW.confirmation_id }),
+      call('place_order', { confirmation_id: PREVIEW.confirmation_id }),
+      { text: 'Order placed.' },
+    ]);
+
+    const first = await runAgentTurn({ session, message: 'yes', mcp, llm });
+    expect(first.state.phase).toBe('confirming');
+
+    const second = await runAgentTurn({ session, message: 'yes', mcp, llm });
+    expect(second.state.phase).toBe('ordered');
+    expect(attempts).toBe(2);
+  });
+
+  describe('the total in the reply of a turn that made a preview', () => {
+    const BIG: OrderPreview = { ...PREVIEW, total_inr: 1234 };
+
+    async function replyFor(text: string) {
+      const session = newSession('p1-total');
+      const { mcp } = makeMcp({ preview_order: () => ok(BIG) }, CART);
+      const { llm } = makeLlm([call('preview_order'), { text }]);
+      return (await runAgentTurn({ session, message: 'show me the total', mcp, llm })).reply;
+    }
+
+    it('is added once when the model left it out', async () => {
+      const reply = await replyFor('Your order is ready. Shall I place it?');
+      expect(reply).toContain('Your order is ready. Shall I place it?');
+      expect(reply.match(/₹1234/g)).toHaveLength(1);
+      expect(reply).toMatch(/nothing has been ordered/i);
+    });
+
+    it('is added when the model names a different amount', async () => {
+      const reply = await replyFor('That comes to ₹12345 or ₹1200. Shall I place it?');
+      expect(reply.match(/₹1234(?!\d)/g)).toHaveLength(1);
+    });
+
+    it.each(['₹1234', '₹1,234', 'Rs 1234', 'Rs. 1,234', '1234 rupees'])(
+      'is not added again when the model wrote it as %s',
+      async (amount) => {
+        const text = `The total is ${amount}. Shall I place it?`;
+        expect(await replyFor(text)).toBe(text);
+      },
+    );
   });
 });
