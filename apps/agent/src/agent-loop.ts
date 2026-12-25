@@ -210,7 +210,8 @@ function logFailure(what: string, err: unknown): void {
 /**
  * Makes `session.cart` the server's cart: the cart outlives a chat session and can be changed
  * outside the chat. A confirmation for a different cart can no longer be used, so it is dropped.
- * If the cart cannot be read, the turn goes on with the last known cart.
+ * If the cart cannot be read, the turn goes on with the last known cart. Called at the start of a
+ * turn and after an `add_to_cart` without an answer; never listed in `tool_calls`.
  */
 async function loadServerCart(session: AgentSession, mcp: McpClientLike): Promise<void> {
   try {
@@ -221,7 +222,7 @@ async function loadServerCart(session: AgentSession, mcp: McpClientLike): Promis
     // An empty cart says nothing about the dishes the chat last spoke of ("same again" after an order).
     if (session.lastReferencedDishIds.length === 0) session.lastReferencedDishIds = referenced;
   } catch (err) {
-    logFailure('view_cart at the start of the turn failed', err);
+    logFailure('reading the cart failed', err);
     return;
   }
   if (
@@ -509,6 +510,7 @@ export async function runAgentTurn(params: {
         }
         logFailure(`tool call ${fc.name} got no answer`, err);
         toolCalls.push({ name: fc.name, args: guard.args, ok: false, error_code: 'NO_RESPONSE' });
+        if (fc.name === 'add_to_cart') await loadServerCart(session, mcp);
         // The confirmation stays: it is single-use on the server, so a repeat cannot order twice.
         finalReply =
           fc.name === 'place_order' ? PLACE_ORDER_UNKNOWN_REPLY : buildFactualReply(session, done);
@@ -519,6 +521,7 @@ export async function runAgentTurn(params: {
       if (rawResult.isError) {
         const errObj = (sanitized ?? {}) as Record<string, unknown>;
         const errCode = typeof errObj.error_code === 'string' ? errObj.error_code : 'TOOL_ERROR';
+        let tracedCode = errCode;
         if (NO_ANSWER_CODES.has(errCode)) {
           if (fc.name === 'place_order') {
             logFailure('tool call place_order got no answer', errCode);
@@ -528,7 +531,11 @@ export async function runAgentTurn(params: {
             break steps;
           }
           if (fc.name in UNKNOWN_OUTCOME_WORDS) {
+            logFailure(`tool call ${fc.name} got no answer`, errCode);
             done.unknownOutcome.push(fc.name);
+            // The web app reloads the cart and the order on this code.
+            tracedCode = 'NO_RESPONSE';
+            if (fc.name === 'add_to_cart') await loadServerCart(session, mcp);
             errObj.note =
               'No answer from the server: it is unknown whether this went through. Tell the user, and check with view_cart or track_order before repeating it.';
           }
@@ -540,7 +547,7 @@ export async function runAgentTurn(params: {
           name: fc.name,
           args: guard.args,
           ok: false,
-          error_code: errCode,
+          error_code: tracedCode,
         });
       } else {
         toolCalls.push({

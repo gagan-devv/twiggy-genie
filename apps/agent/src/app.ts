@@ -154,6 +154,8 @@ export function createAgentApp(deps: AgentAppDeps = {}): Hono {
             message:
               'The assistant is not available right now. Nothing was changed: your cart and orders are as before. Please try again in a moment.',
           },
+          // The session keeps the limits the message stated; the client needs its id to go on with it.
+          session_id: session.session_id,
         },
         503,
       );

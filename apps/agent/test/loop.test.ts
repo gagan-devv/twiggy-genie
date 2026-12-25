@@ -1212,7 +1212,7 @@ describe('review round 1', () => {
       expect(res.reply).toBe('I could not confirm that the dish was added. Please look at the cart.');
       expect(JSON.stringify(inputs[1]?.contents.at(-1))).toMatch(/unknown whether/i);
       expect(res.tool_calls).toEqual([
-        expect.objectContaining({ name: 'add_to_cart', ok: false, error_code: 'INTERNAL_ERROR' }),
+        expect.objectContaining({ name: 'add_to_cart', ok: false, error_code: 'NO_RESPONSE' }),
       ]);
     });
 
@@ -1465,4 +1465,154 @@ describe('N11 over HTTP: a cart or cancel call that got no answer', () => {
       expect(json.tool_calls).toEqual([expect.objectContaining({ name: tool, ok: false, error_code: 'NO_RESPONSE' })]);
     },
   );
+});
+
+describe('review round 2', () => {
+  const thrown: ToolHandler = () => {
+    throw new Error('socket hang up');
+  };
+  const NO_ANSWERS: Array<[string, ToolHandler]> = [
+    ['INTERNAL_ERROR', () => toolError('INTERNAL_ERROR', 'fetch failed')],
+    ['an error without a code', () => ({ isError: true, content: [{ type: 'text', text: 'upstream died' }] })],
+    ['a thrown call', thrown],
+  ];
+  const ADD = call('add_to_cart', { dish_id: DISH.id, quantity: 2 });
+  const NO_RESPONSE_ADD = [expect.objectContaining({ name: 'add_to_cart', ok: false, error_code: 'NO_RESPONSE' })];
+
+  /** `view_cart` answers with the given steps in order: the start of the turn, then each later read. */
+  function cartReads(...steps: ToolHandler[]): ToolHandler {
+    let reads = 0;
+    return (args) => {
+      const step = steps[reads++];
+      if (!step) throw new Error('unexpected view_cart');
+      return step(args);
+    };
+  }
+
+  describe('S2: a changing tool without an answer', () => {
+    it.each(NO_ANSWERS)('cancel_order with %s is NO_RESPONSE in tool_calls', async (_name, failing) => {
+      const session = newSession('s2-cancel');
+      session.lastOrder = ORDER;
+      const { mcp, calls } = makeMcp({ cancel_order: failing });
+      const { llm } = makeLlm([
+        call('cancel_order', { order_id: ORDER.id }),
+        { text: 'I could not confirm the cancellation.' },
+      ]);
+
+      const res = await runAgentTurn({ session, message: 'cancel my order', mcp, llm });
+
+      expect(res.tool_calls).toEqual([
+        expect.objectContaining({ name: 'cancel_order', ok: false, error_code: 'NO_RESPONSE' }),
+      ]);
+      expect(calls).toEqual(['view_cart', 'cancel_order']);
+    });
+
+    it.each(NO_ANSWERS)('add_to_cart with %s that did go through: the new cart is in the state', async (_name, failing) => {
+      const session = newSession('s2-add');
+      const { mcp, calls } = makeMcp({
+        add_to_cart: failing,
+        view_cart: cartReads(() => ok(EMPTY_CART), () => ok(CART)),
+      });
+      const { llm } = makeLlm([ADD, { text: 'Please look at the cart.' }]);
+
+      const res = await runAgentTurn({ session, message: 'add two paneer biryani', mcp, llm });
+
+      expect(res.state.cart).toEqual(CART);
+      expect(res.tool_calls).toEqual(NO_RESPONSE_ADD);
+      expect(calls).toEqual(['view_cart', 'add_to_cart', 'view_cart']);
+    });
+
+    it('the model sees the cart that was read again', async () => {
+      const session = newSession('s2-prompt');
+      const { mcp } = makeMcp({
+        add_to_cart: () => toolError('INTERNAL_ERROR', 'fetch failed'),
+        view_cart: cartReads(() => ok(EMPTY_CART), () => ok(CART)),
+      });
+      const { llm, inputs } = makeLlm([ADD, { text: 'Please look at the cart.' }]);
+
+      await runAgentTurn({ session, message: 'add two paneer biryani', mcp, llm });
+
+      expect(inputs[0]?.systemInstruction).toContain('- cart: empty');
+      expect(inputs[1]?.systemInstruction).toContain('2 x Paneer Biryani');
+    });
+
+    it.each(NO_ANSWERS)('add_to_cart with %s: a confirmation for the old cart is dropped', async (_name, failing) => {
+      const session = newSession('s2-confirmation');
+      session.pendingConfirmation = PREVIEW;
+      const { mcp } = makeMcp({
+        add_to_cart: failing,
+        view_cart: cartReads(() => ok(CART), () => ok({ ...CART, cart_hash: 'hash-2' })),
+      });
+      const { llm } = makeLlm([ADD, { text: 'Please look at the cart.' }]);
+
+      const res = await runAgentTurn({ session, message: 'add two paneer biryani', mcp, llm });
+
+      expect(res.state.cart?.cart_hash).toBe('hash-2');
+      expect(res.state.pending_confirmation).toBeNull();
+    });
+
+    describe.each(NO_ANSWERS)('add_to_cart with %s', (_name, failing) => {
+      it.each(NO_ANSWERS)('keeps the last known cart when reading it again gives %s', async (_read, failingRead) => {
+        const session = newSession('s2-keep');
+        const { mcp } = makeMcp({
+          add_to_cart: failing,
+          view_cart: cartReads(() => ok(CART), failingRead),
+        });
+        const { llm } = makeLlm([ADD, { text: 'Please look at the cart.' }]);
+
+        const res = await runAgentTurn({ session, message: 'add two paneer biryani', mcp, llm });
+
+        expect(res.state.cart).toEqual(CART);
+        expect(res.tool_calls).toEqual(NO_RESPONSE_ADD);
+      });
+    });
+
+    it('an add_to_cart refused by a rule keeps its code and does not read the cart again', async () => {
+      const session = newSession('s2-refused');
+      const { mcp, calls } = makeMcp({ add_to_cart: () => toolError('RESTAURANT_CLOSED', 'closed') });
+      const { llm } = makeLlm([ADD, { text: 'That restaurant is closed.' }]);
+
+      const res = await runAgentTurn({ session, message: 'add two paneer biryani', mcp, llm });
+
+      expect(res.tool_calls).toEqual([
+        expect.objectContaining({ name: 'add_to_cart', ok: false, error_code: 'RESTAURANT_CLOSED' }),
+      ]);
+      expect(calls).toEqual(['view_cart', 'add_to_cart']);
+    });
+  });
+
+  describe('S4: the 503 body carries the session id', () => {
+    it('gives the id of a new session, and the next message with it still has the limits', async () => {
+      const secret = 'test-secret';
+      const { mcp } = makeMcp({});
+      const { llm } = makeLlm([new Error('503'), { text: 'Here you go.' }]);
+      const app = createAgentApp({
+        jwtSecret: secret,
+        fetchProfile: async () => ({ ...PROFILE, allergens: [] }),
+        createLlm: () => llm,
+        createMcp: async () => mcp,
+      });
+      const token = await signJwt({ sub: PROFILE.user_id, email: PROFILE.email, role: 'user' }, { secret });
+      const post = (body: Record<string, unknown>) =>
+        app.request('/agent/chat', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+          body: JSON.stringify(body),
+        });
+
+      const failed = await post({ message: 'I am allergic to dairy, find a dosa' });
+
+      expect(failed.status).toBe(503);
+      const body = (await failed.json()) as { error: { code: string }; session_id?: string };
+      expect(body.error.code).toBe('MODEL_UNAVAILABLE');
+      expect(body.session_id).toEqual(expect.stringMatching(/\S/));
+
+      const next = await post({ session_id: body.session_id, message: 'find a dosa place' });
+
+      expect(next.status).toBe(200);
+      const json = (await next.json()) as AgentChatResponse;
+      expect(json.session_id).toBe(body.session_id);
+      expect(json.constraints.allergens).toContain('dairy');
+    });
+  });
 });
