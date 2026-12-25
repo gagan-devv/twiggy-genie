@@ -19,6 +19,33 @@ import type { Database } from '../db/client.js';
 import { userProfiles, users } from '../db/schema.js';
 import { hashPassword, verifyPassword } from './password.js';
 
+// Names a city can go by in a typed address, including the older spellings.
+const CITY_NAMES: Record<City, string[]> = {
+  Bengaluru: ['bengaluru', 'bangalore'],
+  Mumbai: ['mumbai', 'bombay'],
+  Delhi: ['delhi'],
+  Hyderabad: ['hyderabad'],
+  Chennai: ['chennai', 'madras'],
+  Pune: ['pune'],
+};
+
+function namesCity(address: string, city: City): boolean {
+  return CITY_NAMES[city].some((name) => new RegExp(`\\b${name}\\b`, 'i').test(address));
+}
+
+/** Refuses an address that names another supported city and not the profile's own. */
+function assertAddressInCity(address: string, city: City): void {
+  if (namesCity(address, city)) return;
+  const other = (Object.keys(CITY_NAMES) as City[]).find((c) => namesCity(address, c));
+  if (other) {
+    throw new AppError(
+      ERROR_CODES.VALIDATION_ERROR,
+      `The address is in ${other}, but the delivery city is ${city}. Choose ${other} as the city or enter an address in ${city}.`,
+      { address_city: other, default_city: city },
+    );
+  }
+}
+
 export class AuthService {
   constructor(private readonly db: Database) {}
 
@@ -34,6 +61,7 @@ export class AuthService {
     }
 
     const city: City = input.default_city ?? 'Bengaluru';
+    if (input.default_address !== undefined) assertAddressInCity(input.default_address, city);
     const coords = CITY_DEFAULT_COORDS[city];
     const passwordHash = hashPassword(input.password);
 
@@ -146,6 +174,7 @@ export class AuthService {
     const current = await this.getProfile(userId);
     const nextCity = input.default_city ?? current.default_city;
     const cityCoords = CITY_DEFAULT_COORDS[nextCity];
+    if (input.default_address !== undefined) assertAddressInCity(input.default_address, nextCity);
 
     const updates: Partial<typeof userProfiles.$inferInsert> = {
       updatedAt: new Date(),
