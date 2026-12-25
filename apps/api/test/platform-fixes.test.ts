@@ -178,6 +178,46 @@ describe('platform fixes: API', () => {
       }
     });
 
+    it.each([
+      // A state, "India" or a PIN after the city still ends the address
+      ['Bengaluru', 'Baner, Pune Maharashtra', 'Pune'],
+      ['Bengaluru', 'Flat 3, Mumbai Maharashtra 400001', 'Mumbai'],
+      ['Bengaluru', 'T Nagar, Chennai, Tamil Nadu, India', 'Chennai'],
+      ['Bengaluru', 'T Nagar, Chennai 600017 Tamil Nadu India', 'Chennai'],
+      ['Bengaluru', 'Andheri Mumbai India', 'Mumbai'],
+      ['Mumbai', 'Indiranagar, Bangalore Karnataka PIN 560038', 'Bengaluru'],
+      // The own city does not count when a later part is only another city
+      ['Bengaluru', 'Bengaluru, Mumbai', 'Mumbai'],
+      ['Hyderabad', 'Hyderabad, New Delhi 110001', 'Delhi'],
+      ['Bengaluru', 'Bengaluru, Bandra, Mumbai Maharashtra', 'Mumbai'],
+      // A landmark names no city, also not the own one
+      ['Bengaluru', 'near Hotel Bengaluru, Bandra West, Mumbai', 'Mumbai'],
+      ['Bengaluru', 'Andheri, Mumbai, near Hotel Bengaluru', 'Mumbai'],
+    ])('S7 refuses for %s: %s', async (default_city, default_address, named) => {
+      const res = await register({ default_city, default_address });
+      expect(res.status).toBe(400);
+      const { error } = await res.json();
+      expect(error.message).toContain(`The address is in ${named}`);
+    });
+
+    it.each([
+      ['Pune', 'Baner, Pune Maharashtra'],
+      ['Mumbai', 'Flat 3, Mumbai Maharashtra 400001'],
+      ['Bengaluru', 'Mumbai House, Whitefield'],
+      ['Bengaluru', 'Mumbai Indian Restaurant Road, Whitefield'],
+      ['Bengaluru', 'Koramangala, Bengaluru, near Hotel Delhi'],
+      ['Bengaluru', 'Koramangala, Bengaluru, Opposite Hotel Delhi'],
+      ['Bengaluru', 'Koramangala, Bengaluru, behind Hotel Delhi'],
+      ['Bengaluru', 'Koramangala, Bengaluru, next to Hotel Delhi'],
+      ['Bengaluru', 'near Hotel Delhi, Koramangala'],
+      // The own city as a part of its own is enough
+      ['Bengaluru', 'Koramangala, Bengaluru 560034, Hotel Delhi'],
+      ['Bengaluru', 'Koramangala, Bengaluru Karnataka, Hotel Delhi'],
+      ['Mumbai', 'Vashi, Navi Mumbai'],
+    ])('S7 accepts for %s: %s', async (default_city, default_address) => {
+      expect((await register({ default_city, default_address })).status).toBe(201);
+    });
+
     it('applies the same address rule to profile updates', async () => {
       const headers = await newUser();
       const put = (body: unknown) =>
