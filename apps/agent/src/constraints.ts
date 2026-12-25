@@ -83,7 +83,7 @@ const CURRENCY_WORDS = new Set(['rs', 'inr', 'rupee', 'rupees', 'rupaye', 'rupay
 // An allergen is blocked when the user names it
 //   - after a phrase of AVOID_NEXT:    "no peanuts", "without egg", "can't eat eggs"
 //   - before a word of AVOID_PREVIOUS: "gluten free", and before the Hinglish
-//     "nahi chahiye", "nahi khata", "mat dalna"
+//     "nahi chahiye", "nahi khata", "mat dalna", or "nahi" at the end of a clause"
 //   - after ALLERGY_WORDS or right before them: "allergic to peanuts", "peanut allergy"
 // A list goes on over commas and "and": "allergic to peanuts, dairy and soy".
 // "I am not allergic to peanuts" and "no allergies" block nothing.
@@ -128,10 +128,10 @@ const ALLERGEN_WORDS = new Map<string, Allergen[]>([
   ['ande', ['egg']],
 ]);
 
-const CONSUME_VERBS = ['eat', 'have', 'take', 'add', 'put', 'use', 'want'];
+const CONSUME_VERBS = ['eat', 'have', 'take', 'add', 'put', 'use', 'want', 'give', 'get', 'bring', 'send', 'make', 'include'];
 const AVOID_NEXT = new Set([
   'no', 'without', 'avoid', 'exclude', 'bina',
-  // "can't eat peanuts", "don't add cheese"
+  // "can't eat peanuts", "don't add cheese", "don't give me anything with egg"
   ...['cant', 'cannot', 'can not', 'dont', 'do not', 'never'].flatMap((not) =>
     CONSUME_VERBS.map((verb) => `${not} ${verb}`),
   ),
@@ -236,9 +236,10 @@ function findAllergens(tokens: string[]): Allergen[] {
       addAllergensBefore(tokens, i - 1, found);
     }
 
-    // "gluten free"; "peanut nahi chahiye", "egg nahi khata", "anda mat dalna"
+    // "gluten free"; "peanut nahi chahiye", "egg nahi khata", "anda mat dalna";
+    // and "egg nahi" at the end of a clause: "egg nahi, paneer chahiye"
     const hindiAvoid =
-      HINDI_NEGATION_WORDS.has(token) && /^(chahiye|kha|da+l)/.test(tokens[i + 1] ?? '');
+      HINDI_NEGATION_WORDS.has(token) && /^(chahiye|kha|da+l|[,.]$|$)/.test(tokens[i + 1] ?? '');
     if (AVOID_PREVIOUS.has(token) || hindiAvoid) {
       addAllergensBefore(tokens, i - 1, found);
     }
@@ -333,9 +334,9 @@ function findDiets(tokens: string[]): Pick<TurnConstraintPatch, 'diet' | 'dish_d
 //
 // A number is a budget when a limit word stands before it ("under 300",
 // "within Rs 400", "budget is 400") or after it ("500 tak", "400 ke andar").
-// A number followed by a unit of time or distance is never a budget, also in
-// a range ("20-30 minutes"). "within 30" may mean minutes, so "within" makes a
-// budget only with a currency word or from 100 up.
+// A number followed by a unit of time, distance, energy or weight is never a
+// budget, also in a range ("20-30 minutes"). "within 30" may mean minutes, so
+// "within" makes a budget only with a currency word or from 100 up.
 // A number of minutes after a limit word is the longest delivery time.
 // ---------------------------------------------------------------------------
 
@@ -345,7 +346,10 @@ const TIME_LIMIT_BEFORE = new Set(['in', 'within', 'under', 'below', 'max', 'max
 const TIME_LIMIT_AFTER = new Set(['mein', 'tak', 'max', 'ke andar', 'se kam', 'or less']);
 const BETWEEN_LIMIT_AND_NUMBER = new Set(['is', 'of', 'about', 'around', 'only', 'just']);
 const MINUTE_WORDS = new Set(['min', 'mins', 'minute', 'minutes']);
-const NOT_MONEY_UNITS = new Set([...MINUTE_WORDS, 'hr', 'hrs', 'hour', 'hours', 'km', 'kms']);
+const NOT_MONEY_UNITS = new Set([
+  ...MINUTE_WORDS, 'hr', 'hrs', 'hour', 'hours', 'km', 'kms',
+  'calorie', 'calories', 'cal', 'cals', 'kcal', 'g', 'gm', 'gms', 'gram', 'grams', 'kg',
+]);
 const MIN_BARE_WITHIN_BUDGET = 100;
 
 function isNumber(token: string | undefined): boolean {
