@@ -288,7 +288,6 @@ export class CommerceService {
     this.assertDishAllowedForProfile(dishRow, profile);
 
     await this.db.transaction(async (tx) => {
-      // Lock the cart row so parallel adds of one user run one after the other.
       const cart = await this.ensureCart(tx, userId, true);
 
       if (cart.restaurantId && cart.restaurantId !== restRow.id) {
@@ -341,7 +340,7 @@ export class CommerceService {
 
   async updateCart(userId: string, input: UpdateCartInput): Promise<CartView> {
     await this.db.transaction(async (tx) => {
-      const cart = await this.ensureCart(tx, userId);
+      const cart = await this.ensureCart(tx, userId, true);
       const [existing] = await tx
         .select()
         .from(cartItems)
@@ -378,7 +377,7 @@ export class CommerceService {
 
   async clearCart(userId: string): Promise<CartView> {
     await this.db.transaction(async (tx) => {
-      const cart = await this.ensureCart(tx, userId);
+      const cart = await this.ensureCart(tx, userId, true);
       await tx.delete(cartItems).where(eq(cartItems.cartId, cart.id));
       await tx
         .update(carts)
@@ -506,6 +505,9 @@ export class CommerceService {
 
   async placeOrder(userId: string, input: PlaceOrderInput): Promise<Order> {
     return this.db.transaction(async (tx) => {
+      // Cart lock first, as in every cart write; the confirmation row is written after it.
+      const cart = await this.ensureCart(tx, userId, true);
+
       const [confirmation] = await tx
         .select()
         .from(orderConfirmations)
@@ -538,7 +540,6 @@ export class CommerceService {
         );
       }
 
-      const cart = await this.ensureCart(tx, userId);
       const cartView = await this.buildCartView(tx, cart);
 
       if (!cartView.restaurant_id || cartView.items.length === 0) {
@@ -784,7 +785,12 @@ export class CommerceService {
       .from(orders)
       .where(inArray(orders.status, ['PLACED', 'ACCEPTED', 'PREPARING', 'OUT_FOR_DELIVERY']));
     for (const row of active) {
-      await this.syncOrder(row);
+      try {
+        await this.syncOrder(row);
+      } catch (err) {
+        // One order that fails must not hold up the others; the next sweep tries it again.
+        console.error(`Order lifecycle sync failed for order ${row.id}:`, err);
+      }
     }
   }
 
@@ -916,6 +922,11 @@ export class CommerceService {
     };
   }
 
+  /**
+   * With `lock`, the cart row is locked (`FOR UPDATE`) until the transaction ends. Every
+   * transaction that writes the cart or its items takes this lock first, so the writes of
+   * one user run one after the other and cannot deadlock.
+   */
   private async ensureCart(
     executor: Database | Parameters<Parameters<Database['transaction']>[0]>[0],
     userId: string,
