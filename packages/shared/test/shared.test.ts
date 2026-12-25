@@ -109,5 +109,6 @@ describe('@twiggy/shared', () => {
         details: { threshold: 2000 },
       },
     });
+    expect(new AppError(ERROR_CODES.OUT_OF_DELIVERY_AREA, 'Other city').status).toBe(409);
   });
 });

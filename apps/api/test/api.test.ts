@@ -1,5 +1,5 @@
 import { PGlite } from '@electric-sql/pglite';
-import { eq } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/pglite';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { createApp } from '../src/app.js';
@@ -229,13 +229,22 @@ describe('Twiggy Commerce API integration', () => {
     });
     expect(addOk.status).toBe(200);
 
-    // Find a veg, allergen-free dish at R002 -> SINGLE_RESTAURANT_CART_CONFLICT
-    const r2Dishes = await db
-      .select()
-      .from(schema.dishes)
-      .where(eq(schema.dishes.restaurantId, 'R002'));
+    // Find a veg, allergen-free dish at another open restaurant in the user's city
+    // (Bengaluru; R002 is in another city, which is now refused as OUT_OF_DELIVERY_AREA)
+    // -> SINGLE_RESTAURANT_CART_CONFLICT
+    const r2Dishes = (
+      await db
+        .select({ dish: schema.dishes })
+        .from(schema.dishes)
+        .innerJoin(schema.restaurants, eq(schema.dishes.restaurantId, schema.restaurants.id))
+        .where(and(eq(schema.restaurants.city, 'Bengaluru'), eq(schema.restaurants.isOpen, true)))
+    ).map((r) => r.dish);
     const safeR2Dish = r2Dishes.find(
-      (d) => d.vegType === 'veg' && !d.allergens.includes('peanut') && !d.allergens.includes('gluten'),
+      (d) =>
+        d.restaurantId !== 'R001' &&
+        d.vegType === 'veg' &&
+        !d.allergens.includes('peanut') &&
+        !d.allergens.includes('gluten'),
     );
     expect(safeR2Dish).toBeDefined();
 
@@ -254,7 +263,7 @@ describe('Twiggy Commerce API integration', () => {
       body: JSON.stringify({ dish_id: safeR2Dish!.id, quantity: 1, replace_cart: true }),
     });
     expect(replaceRes.status).toBe(200);
-    expect((await replaceRes.json()).restaurant_id).toBe('R002');
+    expect((await replaceRes.json()).restaurant_id).toBe(safeR2Dish!.restaurantId);
   });
 
   it('enforces single-use, cart-hash, expiry, and > ₹2000 re-confirm on confirmation_id', async () => {
