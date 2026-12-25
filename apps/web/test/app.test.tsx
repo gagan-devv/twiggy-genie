@@ -410,16 +410,66 @@ describe('an order never goes back (R3)', () => {
     expect(shown()).toEqual({ status: 'PREPARING', id: CURRENT });
   });
 
-  it('does not replace a newer order by an older running one from the order list', async () => {
+  async function loadList(...orders: Order[]) {
+    route('GET /api/orders', { body: { orders } });
+    fireEvent.click(screen.getByText('New Chat'));
+    await settle();
+  }
+  const OLD = `Order #${OLD_ID.slice(0, 8)}`;
+
+  it.each<OrderStatus>(['CANCELLED', 'DELIVERED'])(
+    'replaces a newer %s order by an older running one from the order list (S3)',
+    async (ended) => {
+      render(<App />);
+      await signIn();
+      await reply(orderOf(ended));
+      await loadList(orderOf(ended), orderOf('PREPARING', OLD_ID, EARLIER));
+      expect(shown()).toEqual({ status: 'PREPARING', id: OLD });
+    },
+  );
+
+  it('shows an older running order when the list says that the shown one has ended (S3)', async () => {
     render(<App />);
     await signIn();
     await reply(orderOf('PLACED'));
-    route('GET /api/orders', {
-      body: { orders: [orderOf('CANCELLED'), orderOf('PREPARING', OLD_ID, EARLIER)] },
-    });
-    fireEvent.click(screen.getByText('New Chat'));
-    await settle();
-    expect(shown()).toEqual({ status: 'CANCELLED', id: CURRENT });
+    await loadList(orderOf('CANCELLED'), orderOf('PREPARING', OLD_ID, EARLIER));
+    expect(shown()).toEqual({ status: 'PREPARING', id: OLD });
+  });
+
+  it('replaces a newer finished order by an older running one from a chat reply (S3)', async () => {
+    render(<App />);
+    await signIn();
+    await reply(orderOf('DELIVERED'));
+    await reply(orderOf('PREPARING', OLD_ID, EARLIER));
+    expect(shown()).toEqual({ status: 'PREPARING', id: OLD });
+  });
+
+  it('does not replace a running order by a newer finished one from a chat reply (S3)', async () => {
+    route('GET /api/orders', { body: { orders: [orderOf('PREPARING', OLD_ID, EARLIER)] } });
+    render(<App />);
+    await signIn();
+    await reply(orderOf('CANCELLED'));
+    expect(shown()).toEqual({ status: 'PREPARING', id: OLD });
+  });
+
+  it('does not bring a finished order back by an old copy after the panel has moved on (S3)', async () => {
+    render(<App />);
+    await signIn();
+    await reply(orderOf('CANCELLED'));
+    await loadList(orderOf('CANCELLED'), orderOf('PREPARING', OLD_ID, EARLIER));
+    await reply(orderOf('PLACED'));
+    expect(shown()).toEqual({ status: 'PREPARING', id: OLD });
+    await loadList(orderOf('PLACED'), orderOf('PREPARING', OLD_ID, EARLIER));
+    expect(shown()).toEqual({ status: 'PREPARING', id: OLD });
+  });
+
+  it('keeps an order that ends in the panel, also when a newer one had ended before', async () => {
+    render(<App />);
+    await signIn();
+    await reply(orderOf('CANCELLED'));
+    await reply(orderOf('PREPARING', OLD_ID, EARLIER));
+    await reply(orderOf('DELIVERED', OLD_ID, EARLIER));
+    expect(shown()).toEqual({ status: 'DELIVERED', id: OLD });
   });
 
   it('keeps the status against an older copy in the order list', async () => {
