@@ -95,7 +95,7 @@ docker rm -f twiggy-test-pg
 | API (`3001`) | `GET /health` | None | Healthcheck |
 | API (`3001`) | `POST /api/eval/token` | None (rate-limited) | Create fresh user + profile and issue MCP Bearer JWT |
 | API (`3001`) | `POST /auth/register`, `POST /auth/login` | None | Issue Bearer JWT + profile |
-| API (`3001`) | `GET/PUT /me/profile` | Bearer JWT | Read/update diet, allergens, city, address. An address that names another supported city is refused (`400`), also on register |
+| API (`3001`) | `GET/PUT /me/profile` | Bearer JWT | Read/update diet, allergens, city, address. An address in another supported city is refused (`400`), also on register |
 | API (`3001`) | `GET /restaurants`, `GET /restaurants/:id/menu` | Optional JWT | Search restaurants (`veg_only`, `max_price`, `max_eta_minutes`, `cuisine`, `min_rating`) & menus |
 | API (`3001`) | `GET /cart`, `POST /cart/items`, `PATCH /cart/items/:dishId`, `DELETE /cart` | Bearer JWT | Cart CRUD with guardrail checks (diet, allergens, closed restaurant, delivery city) |
 | API (`3001`) | `POST /orders/preview`, `POST /orders`, `GET /orders*`, `POST /orders/:id/cancel` | Bearer JWT | Preview (`confirmation_id`), place, track lifecycle, & cancel orders. Cancel acts on the order in the path |
