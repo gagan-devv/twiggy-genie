@@ -79,7 +79,7 @@ npm test
 
 ### PostgreSQL tests
 
-`apps/api/test/concurrency.pg.test.ts` sends parallel requests (first cart requests of a new user, order status reads, cancels) and needs a real PostgreSQL, because the in-memory database of the other tests runs one statement at a time. `npm test` skips these 5 tests unless `TEST_DATABASE_URL` is set. It is read by this test file only, and the database must be a disposable one: the file creates the tables and seeds them.
+`apps/api/test/concurrency.pg.test.ts` sends parallel requests (first cart requests of a new user; adding, removing, clearing and placing on one cart at once; order status reads and cancels) and needs a real PostgreSQL, because the in-memory database of the other tests runs one statement at a time. `npm test` skips this file unless `TEST_DATABASE_URL` is set. It is read by this test file only, and the database must be a disposable one: the file creates the tables and seeds them.
 
 ```bash
 docker run -d --name twiggy-test-pg -e POSTGRES_PASSWORD=postgres -e POSTGRES_DB=twiggy_test -p 127.0.0.1:5433:5432 --tmpfs /var/lib/postgresql/data docker.io/library/postgres:16-alpine
@@ -97,11 +97,11 @@ docker rm -f twiggy-test-pg
 | API (`3001`) | `POST /auth/register`, `POST /auth/login` | None | Issue Bearer JWT + profile |
 | API (`3001`) | `GET/PUT /me/profile` | Bearer JWT | Read/update diet, allergens, city, address. An address in another supported city is refused (`400`), also on register |
 | API (`3001`) | `GET /restaurants`, `GET /restaurants/:id/menu` | Optional JWT | Search restaurants (`veg_only`, `max_price`, `max_eta_minutes`, `cuisine`, `min_rating`) & menus |
-| API (`3001`) | `GET /cart`, `POST /cart/items`, `PATCH /cart/items/:dishId`, `DELETE /cart` | Bearer JWT | Cart CRUD with guardrail checks (diet, allergens, closed restaurant, delivery city) |
+| API (`3001`) | `GET /cart`, `POST /cart/items`, `PATCH /cart/items/:dishId`, `DELETE /cart` | Bearer JWT | Cart CRUD. Adding a dish checks diet, allergens, closed restaurant and delivery city; `PATCH` (quantity, `0` removes) and `DELETE` (empties the cart) do not. Preview and place check the whole cart again |
 | API (`3001`) | `POST /orders/preview`, `POST /orders`, `GET /orders*`, `POST /orders/:id/cancel` | Bearer JWT | Preview (`confirmation_id`), place, track lifecycle, & cancel orders. Cancel acts on the order in the path |
 | API (`3001`) | `POST /api/voice/transcribe` | Bearer JWT | Sarvam `saaras:v4` STT (<=30s audio). A provider error is answered with a short plain message |
 | MCP (`3002`) | `POST/GET/DELETE /mcp`, `GET /health` | Bearer JWT | Streamable HTTP MCP server. With `MCP_STATELESS=true` (the compose default) only `POST` is served; `GET` and `DELETE` need a session and return `400` |
-| Agent (`3003`) | `POST /agent/chat`, `POST /agent/reset`, `GET /health` | Bearer JWT | Gemma 4 multi-turn concierge loop. Errors are JSON `{ error: { code, message } }`: `503 MODEL_UNAVAILABLE` (nothing was changed), `500 INTERNAL_ERROR` |
+| Agent (`3003`) | `POST /agent/chat`, `POST /agent/reset`, `GET /health` | Bearer JWT | Gemma 4 multi-turn concierge loop. Errors are JSON `{ error: { code, message } }`: `503 MODEL_UNAVAILABLE` (nothing was changed; the body also has `session_id` beside `error`, to go on with the same session), `500 INTERNAL_ERROR` |
 
 The 8 MCP tools on `/mcp`:
 `search_restaurants`, `get_menu`, `add_to_cart`, `view_cart`, `preview_order`, `place_order`, `track_order`, `cancel_order`.
