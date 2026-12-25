@@ -29,15 +29,28 @@ const CITY_NAMES: Record<City, string[]> = {
   Pune: ['pune'],
 };
 
-function namesCity(address: string, city: City): boolean {
-  return CITY_NAMES[city].some((name) => new RegExp(`\\b${name}\\b`, 'i').test(address));
+/**
+ * The city an address is in: the last city name that ends its comma part, where a house or
+ * PIN number may follow. A city name followed by more words is part of another name
+ * ("Delhi Public School Road", "Hyderabad House") and is not counted.
+ */
+function addressCity(address: string): City | undefined {
+  let found: City | undefined;
+  for (const part of address.split(/[,;\n]/)) {
+    for (const city of Object.keys(CITY_NAMES) as City[]) {
+      // The name, with no further word after it in this part
+      const endsPart = (name: string) =>
+        new RegExp(`\\b${name}\\b(?![^\\p{L}]*\\p{L})`, 'iu').test(part);
+      if (CITY_NAMES[city].some(endsPart)) found = city;
+    }
+  }
+  return found;
 }
 
-/** Refuses an address that names another supported city and not the profile's own. */
+/** Refuses an address that is in another supported city. When the address names no city, it is accepted. */
 function assertAddressInCity(address: string, city: City): void {
-  if (namesCity(address, city)) return;
-  const other = (Object.keys(CITY_NAMES) as City[]).find((c) => namesCity(address, c));
-  if (other) {
+  const other = addressCity(address);
+  if (other && other !== city) {
     throw new AppError(
       ERROR_CODES.VALIDATION_ERROR,
       `The address is in ${other}, but the delivery city is ${city}. Choose ${other} as the city or enter an address in ${city}.`,
