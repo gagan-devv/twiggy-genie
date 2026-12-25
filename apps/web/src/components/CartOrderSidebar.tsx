@@ -5,7 +5,7 @@ interface CartOrderSidebarProps {
   cart: CartView | null;
   pendingConfirmation: OrderPreview | null;
   order: Order | null;
-  /** A message or a cart change is on its way: every button waits for the answer. */
+  /** A message, a cart change or a reset is on its way: every button waits for the answer. */
   busy: boolean;
   onConfirmOrder: () => void;
   onCancelConfirmation: () => void;

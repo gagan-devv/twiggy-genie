@@ -11,7 +11,7 @@ export interface ChatMessageItem {
 interface ChatPanelProps {
   messages: ChatMessageItem[];
   sending: boolean;
-  /** Something else is waiting for the server (a cart change): nothing can be sent meanwhile. */
+  /** Something else is waiting for the server (a cart change, New Chat): nothing can be sent meanwhile. */
   disabled?: boolean;
   /** Resolves to false when the message was not delivered; the text then goes back into the input. */
   onSend: (text: string) => Promise<boolean> | void;
@@ -145,13 +145,18 @@ export function ChatPanel({
     }
   }
 
-  async function handleSubmit(e: FormEvent) {
+  /** Sends a text; when it was not delivered it goes into the input, unless something is there. */
+  async function send(text: string) {
+    const delivered = await onSend(text);
+    if (delivered === false) setInput((prev) => prev || text);
+  }
+
+  function handleSubmit(e: FormEvent) {
     e.preventDefault();
     const trimmed = input.trim();
     if (!trimmed || blocked) return;
     setInput('');
-    const delivered = await onSend(trimmed);
-    if (delivered === false) setInput((prev) => prev || trimmed);
+    void send(trimmed);
   }
 
   return (
@@ -167,7 +172,7 @@ export function ChatPanel({
                   type="button"
                   className="chip-btn"
                   disabled={blocked}
-                  onClick={() => onSend(q)}
+                  onClick={() => send(q)}
                 >
                   {q}
                 </button>
