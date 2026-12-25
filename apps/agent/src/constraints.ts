@@ -86,7 +86,10 @@ const CURRENCY_WORDS = new Set(['rs', 'inr', 'rupee', 'rupees', 'rupaye', 'rupay
 //     "nahi chahiye", "nahi khata", "mat dalna", or "nahi" at the end of a clause"
 //   - after ALLERGY_WORDS or right before them: "allergic to peanuts", "peanut allergy"
 // A list goes on over commas and "and": "allergic to peanuts, dairy and soy".
-// "I am not allergic to peanuts" and "no allergies" block nothing.
+// A "no" that answers ("no, paneer") names nothing to avoid.
+// Only a negation that belongs to the allergy word cancels it: "not allergic",
+// "no allergies", "allergy nahi hai". In "dont worry im allergic to peanuts" and
+// "no I am allergic to dairy" it belongs to something else. When unsure: block.
 // ---------------------------------------------------------------------------
 
 const ALLERGEN_WORDS = new Map<string, Allergen[]>([
@@ -140,12 +143,18 @@ const AVOID_PREVIOUS = new Set(['free']);
 const ALLERGY_WORDS = new Set(['allergic', 'allergy', 'allergies', 'intolerant', 'intolerance']);
 const NEGATION_WORDS = new Set(['no', 'not', 'dont', 'never', 'without', 'bina']);
 const HINDI_NEGATION_WORDS = new Set(['mat', 'nahi', 'nahin', 'nhi']);
+/** Words that may stand between a negation and the allergy word it belongs to: "dont have any food allergies". */
+const ALLERGY_NEGATION_LINK = new Set([
+  'a', 'an', 'any', 'have', 'had', 'been', 'known', 'food', 'such', 'really', 'actually', 'at', 'all', 'more',
+]);
+/** "no allergies except peanuts": what follows is an allergy after all. */
+const EXCEPT_WORDS = new Set(['except', 'but', 'besides', 'only', 'just', 'than', 'apart']);
 const LIST_JOIN = new Set(['and', 'or', 'aur', 'ya']);
 /** Words that start something new, so a list of unwanted things ends before them. */
 const LIST_END = new Set([
   'under', 'below', 'within', 'in', 'but', 'extra', 'add', 'more', 'order', 'please',
   // "no i want paneer", "no give me egg curry": a new request, not a list
-  'i', 'we', 'you', 'give', 'get', 'want', 'need', 'show', 'make', 'bring', 'send', 'just', 'lets', 'can',
+  'i', 'we', 'give', 'get', 'want', 'need', 'show', 'make', 'bring', 'send', 'just', 'lets', 'can',
 ]);
 /** Small words between an allergen and "allergy": "peanut se allergy". */
 const LIST_BEFORE_SKIP = new Set(['se', 'ka', 'ki', 'ke']);
@@ -154,22 +163,46 @@ function allergensOfWord(word: string): Allergen[] {
   return ALLERGEN_WORDS.get(word) ?? ALLERGEN_WORDS.get(word.replace(/s$/, '')) ?? [];
 }
 
-/** True when one of the `reach` words before `tokens[i]`, in the same clause, is a negation. */
-function isNegated(tokens: string[], i: number, reach: number): boolean {
-  for (let j = i - 1; j >= i - reach && j >= 0; j--) {
-    if (tokens[j] === ',' || tokens[j] === '.') return false;
-    if (NEGATION_WORDS.has(tokens[j])) return true;
+/**
+ * Index of the negation that belongs to `tokens[i]`, or -1. Going back from the
+ * word, only words of `links` may stand between the two.
+ */
+function negationBefore(
+  tokens: string[],
+  i: number,
+  negations: ReadonlySet<string>,
+  links: ReadonlySet<string>,
+): number {
+  let j = i - 1;
+  while (j >= 0 && !negations.has(tokens[j]) && links.has(tokens[j])) j -= 1;
+  return j >= 0 && negations.has(tokens[j]) ? j : -1;
+}
+
+/** "not allergic", "no known allergies", "allergy nahi hai"; not "no allergic to dairy", where "no" is an answer. */
+function deniesAllergy(tokens: string[], i: number): boolean {
+  if (/^(nahi|nahin|nhi)$/.test(tokens[i + 1] ?? '') && /^(hai|hain|h|[,.]|)$/.test(tokens[i + 2] ?? '')) {
+    return true;
   }
-  return false;
+  const at = negationBefore(tokens, i, NEGATION_WORDS, ALLERGY_NEGATION_LINK);
+  if (at < 0) return false;
+  const isAdjective = tokens[i] === 'allergic' || tokens[i] === 'intolerant';
+  return !(tokens[at] === 'no' && isAdjective);
 }
 
 /** Reads the list that starts at `tokens[start]`: "peanuts, dairy and soy". */
 function addAllergensAfter(tokens: string[], start: number, found: Set<Allergen>): void {
   // The parts between commas, up to the end of the sentence or a LIST_END word
   const parts: string[][] = [[]];
-  for (let i = start; i < tokens.length; i++) {
+  let first = start;
+  // "no extra cheese", "no more paneer": here the word belongs to the unwanted thing
+  while (tokens[first] === 'extra' || tokens[first] === 'more') first += 1;
+  for (let i = first; i < tokens.length; i++) {
     const token = tokens[i];
-    if (token === '.' || LIST_END.has(token)) break;
+    // "allergic to peanuts but also dairy" goes on
+    if (token === 'but' && tokens[i + 1] === 'also') continue;
+    // "anything you make with egg", "dishes that have egg": still describes the unwanted thing
+    const isRelative = /^(you|they|that|which)$/.test(tokens[i - 1]) && CONSUME_VERBS.includes(token);
+    if (token === '.' || (LIST_END.has(token) && !isRelative)) break;
     if (token === ',') parts.push([]);
     else parts[parts.length - 1].push(token);
   }
@@ -222,18 +255,28 @@ function addAllergensBefore(tokens: string[], end: number, found: Set<Allergen>)
 function findAllergens(tokens: string[]): Allergen[] {
   const found = new Set<Allergen>();
   tokens.forEach((token, i) => {
-    // "no peanuts", "can't eat peanuts"; but "no allergies" names nothing
+    // "no peanuts", "can't eat peanuts"; but "no allergies" and the answer "no, paneer" name nothing
     const avoidLength = phraseAt(tokens, i, AVOID_NEXT);
-    if (avoidLength > 0 && !ALLERGY_WORDS.has(tokens[i + avoidLength])) {
+    const isAnswer = token === 'no' && tokens[i + 1] === ',';
+    if (avoidLength > 0 && !isAnswer && !ALLERGY_WORDS.has(tokens[i + avoidLength])) {
       addAllergensAfter(tokens, i + avoidLength, found);
     }
 
     // "allergic to peanuts" and "peanut allergy"; not "I am not allergic to peanuts"
     // and not "peanut se allergy nahi hai"
-    const deniesAllergy = isNegated(tokens, i, 3) || HINDI_NEGATION_WORDS.has(tokens[i + 1]);
-    if (ALLERGY_WORDS.has(token) && !deniesAllergy) {
-      addAllergensAfter(tokens, i + 1, found);
-      addAllergensBefore(tokens, i - 1, found);
+    if (ALLERGY_WORDS.has(token)) {
+      const isDenied = deniesAllergy(tokens, i);
+      if (!isDenied) {
+        addAllergensAfter(tokens, i + 1, found);
+        addAllergensBefore(tokens, i - 1, found);
+      }
+      if (isDenied || /^(only|just)$/.test(tokens[i - 1] ?? '')) {
+        // "no allergies except peanuts", "not allergic to dairy, only to nuts",
+        // "not only allergic to peanuts but dairy"
+        for (let j = i + 1; j < tokens.length && tokens[j] !== '.'; j++) {
+          if (EXCEPT_WORDS.has(tokens[j])) addAllergensAfter(tokens, j + 1, found);
+        }
+      }
     }
 
     // "gluten free"; "peanut nahi chahiye", "egg nahi khata", "anda mat dalna";
@@ -250,11 +293,14 @@ function findAllergens(tokens: string[]): Allergen[] {
 // ---------------------------------------------------------------------------
 // Diet
 //
-// A diet word about the person or the whole order sets the session's diet:
-// "I am vegetarian", "veg only", "pure veg", "jain food", "a jain lunch",
-// "veg please". Any other use is a dish request ("add a veg biryani") and sets
-// the diet of this turn's dishes, unless the message names dishes of different
-// diets ("one veg and one non-veg biryani"). "I am not vegetarian" sets nothing.
+// A diet word sets the session's diet, unless it clearly describes a dish that is
+// asked for: it stands right before a word of DISH_NOUNS ("add a veg biryani",
+// "show me veg places") and nothing says that it is about a person or the whole
+// order ("my family is veg", "only veg pizza", "all veg dishes"). When unsure: the
+// session. "Non-veg" is the exception: it loosens, so when unsure it is a dish.
+// A dish diet holds for this turn's dishes, unless the message names dishes of
+// different diets ("one veg and one non-veg biryani"). A negated diet word
+// ("I am not vegetarian") sets nothing; "no non-veg" means veg.
 // ---------------------------------------------------------------------------
 
 const DIET_WORDS = new Map<string, Diet>([
@@ -282,19 +328,98 @@ const DISH_WORDS = new Map<string, Diet>([
   ['omelette', 'egg'],
 ]);
 
-const WHOLE_ORDER_BEFORE = new Set(['only', 'pure', 'strictly', 'sirf']);
+/** Any of these before the diet word, in the same clause, makes it a rule and not one dish. */
+const WHOLE_ORDER_BEFORE = new Set([
+  'only', 'pure', 'strictly', 'sirf', 'always', 'usually', 'mostly', 'keep', 'prefer', 'follow', 'eats',
+  'everything', 'everyone', 'everybody', 'all', 'whole', 'entire', 'family', 'sab', 'sabhi',
+]);
 const WHOLE_ORDER_AFTER = new Set([
   'only', 'please', 'food', 'khana', 'diet', 'meal', 'meals', 'breakfast', 'brunch', 'lunch', 'dinner',
   'hoon', 'hu', 'hun', 'hain',
 ]);
-const PERSON_BEFORE = new Set(['im', 'main', 'hum', 'i am', 'we are', 'i eat', 'we eat', 'only eat']);
+const PERSON_BEFORE = new Set([
+  'im', 'am', 'is', 'are', 'was', 'be', 'been', 'become', 'became', 'turned', 'gone', 'went',
+  'main', 'hum', 'i eat', 'we eat',
+]);
+/** Words between a person and the diet word: "I am now a strict vegetarian". */
+const BEFORE_DIET_SKIP = new Set(['a', 'an', 'now', 'also', 'strict', 'very', 'both', 'mostly', 'actually', 'really']);
+
+const DISH_NOUNS = new Set([
+  'biryani', 'pulao', 'rice', 'thali', 'pizza', 'burger', 'sandwich', 'wrap', 'roll', 'kathi', 'frankie', 'pasta',
+  'noodle', 'noodles', 'hakka', 'chowmein', 'manchurian', 'momo', 'momos', 'soup', 'salad', 'curry', 'korma', 'kurma',
+  'kolhapuri', 'kofta', 'kebab', 'kabab', 'tikka', 'masala', 'gravy', 'dum', 'fried', 'paratha', 'dosa', 'idli', 'uttapam',
+  'upma', 'khichdi', 'samosa', 'pakora', 'cutlet', 'puff', 'maggi', 'chaat', 'bowl', 'platter', 'combo', 'starter', 'snack',
+]);
+/** Dish words that may also mean the whole order: "veg dishes for everyone". */
+const GENERIC_DISH_NOUNS = new Set(['dish', 'dishes', 'item', 'option', 'place', 'restaurant']);
+const GROUP_WORDS = new Set(['everyone', 'everybody', 'all', 'us', 'family', 'sab', 'sabhi']);
+/** Between two diet words of one choice: "one veg and one non-veg biryani". */
+const CHOICE_SKIP = new Set([...LIST_JOIN, 'a', 'an', 'one', 'two', 'three', 'ek', 'do']);
+
+/** A negation belongs to a diet word over these: "I am not really a strict vegetarian", "don't give me non-veg". */
+const DIET_NEGATIONS = new Set([...NEGATION_WORDS, 'cant', 'cannot', 'isnt', 'arent']);
+const DIET_NEGATION_LINK = new Set([
+  ...CONSUME_VERBS, 'a', 'an', 'the', 'any', 'all', 'only', 'pure', 'strict', 'strictly', 'really', 'even', 'also', 'both',
+  'longer', 'more', 'like', 'need', 'me', 'us',
+]);
+
+function isIn(words: ReadonlySet<string>, token: string | undefined): boolean {
+  return token !== undefined && (words.has(token) || words.has(token.replace(/s$/, '')));
+}
+
+function dietOfWord(token: string): Diet | undefined {
+  return DIET_WORDS.get(token) ?? DIET_WORDS.get(token.replace(/s$/, ''));
+}
+
+function dishKindOfWord(token: string): Diet | undefined {
+  return dietOfWord(token) ?? DISH_WORDS.get(token) ?? DISH_WORDS.get(token.replace(/s$/, ''));
+}
+
+function isDietNegated(tokens: string[], i: number): boolean {
+  if (HINDI_NEGATION_WORDS.has(tokens[i + 1])) return true;
+  const at = negationBefore(tokens, i, DIET_NEGATIONS, DIET_NEGATION_LINK);
+  // "no only veg please": the "no" is an answer
+  return at >= 0 && !(tokens[at] === 'no' && /^(only|strictly)$/.test(tokens[at + 1]));
+}
 
 function isAboutPersonOrWholeOrder(tokens: string[], i: number): boolean {
   if (tokens.filter((t) => t !== ',' && t !== '.').length === 1) return true;
-  if (WHOLE_ORDER_AFTER.has(tokens[i + 1]) || WHOLE_ORDER_BEFORE.has(tokens[i - 1])) return true;
-  // "I am a vegetarian": look past the article
-  const last = tokens[i - 1] === 'a' || tokens[i - 1] === 'an' ? i - 2 : i - 1;
+  if (WHOLE_ORDER_AFTER.has(tokens[i + 1])) return true;
+  for (let j = i - 1; j >= 0 && tokens[j] !== ',' && tokens[j] !== '.'; j--) {
+    if (WHOLE_ORDER_BEFORE.has(tokens[j])) return true;
+  }
+  let last = i - 1;
+  while (BEFORE_DIET_SKIP.has(tokens[last])) last -= 1;
   return PERSON_BEFORE.has(tokens[last]) || PERSON_BEFORE.has(`${tokens[last - 1]} ${tokens[last]}`);
+}
+
+/** "veg biryani", "veg places", and the "veg" of "one veg and one chicken biryani". */
+function describesDish(tokens: string[], i: number): boolean {
+  const next = tokens[i + 1];
+  const isGeneric = isIn(GENERIC_DISH_NOUNS, next);
+  if (isGeneric || isIn(DISH_NOUNS, next)) {
+    // "veg dishes only", "veg options for everyone" are about the whole order
+    for (let j = i + 2; j < tokens.length && tokens[j] !== ',' && tokens[j] !== '.'; j++) {
+      if (/^(only|sirf|always)$/.test(tokens[j]) || (isGeneric && GROUP_WORDS.has(tokens[j]))) return false;
+    }
+    return true;
+  }
+
+  // Two kinds side by side are a choice, not a limit, when the other kind is less strict.
+  // "veg, nonveg" and "jain and veg" are one only when counted: "one veg, one nonveg biryani"
+  const isCounted = /^(a|an|one|two|three|ek|do|\d+)$/.test(tokens[i - 1] ?? '');
+  let j = i + 1;
+  while (CHOICE_SKIP.has(tokens[j]) || isNumber(tokens[j]) || (isCounted && tokens[j] === ',')) j += 1;
+  const other = j > i + 1 && j < tokens.length ? dishKindOfWord(tokens[j]) : undefined;
+  const own = dietOfWord(tokens[i]);
+  if (other === undefined || own === undefined || (other === 'veg' && !isCounted)) return false;
+  return DIET_STRICTNESS[other] < DIET_STRICTNESS[own];
+}
+
+function limitsWholeOrder(tokens: string[], i: number, diet: Diet): boolean {
+  const isWhole = isAboutPersonOrWholeOrder(tokens, i);
+  const isDish = describesDish(tokens, i);
+  return diet === 'nonveg' ? isWhole && !isDish : isWhole || !isDish;
 }
 
 function findDiets(tokens: string[]): Pick<TurnConstraintPatch, 'diet' | 'dish_diet'> {
@@ -302,17 +427,16 @@ function findDiets(tokens: string[]): Pick<TurnConstraintPatch, 'diet' | 'dish_d
   const dishDiets = new Set<Diet>();
   let dishDiet: Diet | undefined;
   tokens.forEach((token, i) => {
-    const word = token.replace(/s$/, '');
-    const negated = isNegated(tokens, i, 2);
-    const diet = DIET_WORDS.get(token) ?? DIET_WORDS.get(word);
+    const negated = isDietNegated(tokens, i);
+    const diet = dietOfWord(token);
     if (!diet) {
       // "a chicken biryani" is a nonveg dish; "no egg" is not a dish
-      const kind = DISH_WORDS.get(token) ?? DISH_WORDS.get(word);
+      const kind = dishKindOfWord(token);
       if (kind && !negated) dishDiets.add(kind);
     } else if (negated) {
       // "no non-veg", "I don't eat non-veg" mean veg; "I am not vegetarian" says nothing to enforce
       if (diet === 'nonveg') stated.add('veg');
-    } else if (isAboutPersonOrWholeOrder(tokens, i)) {
+    } else if (limitsWholeOrder(tokens, i, diet)) {
       stated.add(diet);
     } else {
       dishDiets.add(diet);
@@ -321,9 +445,8 @@ function findDiets(tokens: string[]): Pick<TurnConstraintPatch, 'diet' | 'dish_d
   });
 
   const result: Pick<TurnConstraintPatch, 'diet' | 'dish_diet'> = {};
-  // Same order as before: jain first, and "non-veg" before a plain "veg"
-  const diet = (['jain', 'nonveg', 'egg', 'veg'] as const).find((d) => stated.has(d));
-  if (diet) result.diet = diet;
+  // Several diets for one order ("my family is veg but I am non-veg"): the strictest
+  if (stated.size > 0) result.diet = [...stated].reduce(stricterDiet);
   // One diet for all dishes of the request, or none: it must not refuse a dish the user asked for
   if (dishDiet && dishDiets.size === 1) result.dish_diet = dishDiet;
   return result;
@@ -481,8 +604,10 @@ export function mergeConstraints(
 const ORDER_PHRASES = new Set([
   'confirm', 'confirmed', 'i confirm', 'approve', 'approved', 'proceed', 'go ahead', 'do it',
   'place order', 'place the order', 'place my order', 'place it', 'order it',
-  'kar do', 'kardo', 'kar dijiye', 'karo',
+  'kar do', 'kardo', 'kar dijiye', 'karo', 'order laga do', 'order lagado', 'order laga dijiye',
 ]);
+/** Harmless only beside an ORDER_PHRASES word: "place the order for me", "go ahead with the order". */
+const ORDER_DETAIL = new Set(['for me', 'for us', 'with the order', 'with my order', 'with this order', 'with it']);
 const YES_PHRASES = new Set(['yes', 'yeah', 'yep', 'yup', 'haan', 'haanji']);
 /** A yes that can also just end a chat: "ok thanks". */
 const WEAK_YES_PHRASES = new Set(['ok', 'okay', 'sure', 'theek hai', 'thik hai', 'theekhai']);
@@ -561,11 +686,13 @@ export function isExplicitConfirmation(message: string): boolean {
     yes: YES_PHRASES,
     weakYes: WEAK_YES_PHRASES,
     thanks: THANKS_PHRASES,
+    detail: ORDER_DETAIL,
     filler: CONFIRM_FILLER,
   });
   if (!used) return false;
 
   const namesTheOrder = used.has('order');
+  if (used.has('detail') && !namesTheOrder) return false;
   // "yes, I understand" acknowledges; it does not order
   if (withoutTotalSentence !== text && !namesTheOrder) return false;
   // "ok thanks" ends a chat; "yes thanks" and "ok confirm, thanks" answer the question
