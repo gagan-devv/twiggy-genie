@@ -472,6 +472,59 @@ describe('an order never goes back (R3)', () => {
     expect(shown()).toEqual({ status: 'DELIVERED', id: OLD });
   });
 
+  it.each<OrderStatus>(['CANCELLED', 'DELIVERED'])(
+    'reads the order list once when a chat reply says %s, and shows the order still running (U5)',
+    async (ended) => {
+      render(<App />);
+      await signIn();
+      await reply(orderOf('PLACED'));
+      route('GET /api/orders', {
+        body: { orders: [orderOf(ended), orderOf('PREPARING', OLD_ID, EARLIER)] },
+      });
+      const before = countCalls('GET /api/orders');
+      await reply(orderOf(ended));
+      expect(shown()).toEqual({ status: 'PREPARING', id: OLD });
+      await reply(orderOf(ended));
+      expect(countCalls('GET /api/orders')).toBe(before + 1);
+    },
+  );
+
+  it('reads the order list once when a status read says that the order ended (U5)', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    route('GET /api/orders', { body: { orders: [orderOf('PLACED')] } });
+    route(`GET /api/orders/${ORDER_ID}`, { body: orderOf('DELIVERED') });
+    render(<App />);
+    await signIn();
+    // The list may still hold the old copy of the order that ended.
+    route('GET /api/orders', {
+      body: { orders: [orderOf('PLACED'), orderOf('PREPARING', OLD_ID, EARLIER)] },
+    });
+    route(`GET /api/orders/${OLD_ID}`, { body: orderOf('PREPARING', OLD_ID, EARLIER) });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(15_000);
+    });
+    await settle();
+    expect(shown()).toEqual({ status: 'PREPARING', id: OLD });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(30_000);
+    });
+    await settle();
+    expect(countCalls('GET /api/orders')).toBe(2);
+    expect(countCalls(`GET /api/orders/${OLD_ID}`)).toBe(2);
+  });
+
+  it('keeps showing the order that ended when no other one is running (U5)', async () => {
+    render(<App />);
+    await signIn();
+    await reply(orderOf('PLACED'));
+    route('GET /api/orders', {
+      body: { orders: [orderOf('CANCELLED'), orderOf('DELIVERED', OLD_ID, EARLIER)] },
+    });
+    await reply(orderOf('CANCELLED'));
+    expect(countCalls('GET /api/orders')).toBe(2);
+    expect(shown()).toEqual({ status: 'CANCELLED', id: CURRENT });
+  });
+
   it('keeps the status against an older copy in the order list', async () => {
     render(<App />);
     await signIn();
