@@ -915,6 +915,113 @@ describe('voice recording type (B1)', () => {
   });
 });
 
+describe('New Chat during voice input (m7)', () => {
+  const stopTrack = vi.fn();
+
+  class FakeRecorder {
+    static isTypeSupported = () => true;
+    state = 'inactive';
+    mimeType = 'audio/webm';
+    ondataavailable: ((ev: { data: Blob }) => void) | null = null;
+    onstop: (() => void) | null = null;
+    start() {
+      this.state = 'recording';
+    }
+    stop() {
+      this.state = 'inactive';
+      this.ondataavailable?.({ data: new Blob(['x']) });
+      this.onstop?.();
+    }
+  }
+
+  beforeEach(() => {
+    stopTrack.mockClear();
+    vi.stubGlobal('MediaRecorder', FakeRecorder);
+    Object.defineProperty(navigator, 'mediaDevices', {
+      configurable: true,
+      value: { getUserMedia: async () => ({ getTracks: () => [{ stop: stopTrack }] }) },
+    });
+  });
+
+  afterEach(() => {
+    Reflect.deleteProperty(navigator, 'mediaDevices');
+  });
+
+  async function click(name: string) {
+    fireEvent.click(screen.getByRole('button', { name }));
+    await settle();
+  }
+
+  async function transcribe() {
+    const late = deferred();
+    route('POST /api/voice/transcribe', () => late.promise);
+    await click('Start voice input');
+    await click('Stop recording');
+    expect(countCalls('POST /api/voice/transcribe')).toBe(1);
+    return late;
+  }
+
+  it('puts the text in the input of the same chat', async () => {
+    render(<App />);
+    await signIn();
+    const late = await transcribe();
+    late.resolve({ body: { transcript: 'paneer biryani', language_code: 'en-IN' } });
+    await settle();
+    expect(screen.getByLabelText('Chat message')).toHaveValue('paneer biryani');
+  });
+
+  it('drops a text that arrives after New Chat, and voice input works again', async () => {
+    render(<App />);
+    await signIn();
+    const late = await transcribe();
+    await click('New Chat');
+    late.resolve({ body: { transcript: 'paneer biryani', language_code: 'en-IN' } });
+    await settle();
+    expect(screen.getByLabelText('Chat message')).toHaveValue('');
+
+    calls.length = 0;
+    const next = await transcribe();
+    next.resolve({ body: { transcript: 'masala dosa', language_code: 'en-IN' } });
+    await settle();
+    expect(screen.getByLabelText('Chat message')).toHaveValue('masala dosa');
+  });
+
+  it('drops a text that arrives while the reset is still running', async () => {
+    render(<App />);
+    await signIn();
+    route('POST /agent/chat', { body: chatReply('Hello.', {}) });
+    await say('hi');
+    const late = await transcribe();
+    const reset = deferred();
+    route('POST /agent/reset', () => reset.promise);
+    await click('New Chat');
+    late.resolve({ body: { transcript: 'paneer biryani', language_code: 'en-IN' } });
+    await settle();
+    reset.resolve({ body: { ok: true } });
+    await settle();
+    expect(screen.getByLabelText('Chat message')).toHaveValue('');
+  });
+
+  it('drops an error that arrives after New Chat', async () => {
+    render(<App />);
+    await signIn();
+    const late = await transcribe();
+    await click('New Chat');
+    late.resolve({ status: 502, body: { error: { code: 'X', message: 'Voice failed.' } } });
+    await settle();
+    expect(screen.queryByText('Voice failed.')).not.toBeInTheDocument();
+  });
+
+  it.each(['New Chat', 'Sign Out'])('%s stops a running recording and does not upload it', async (name) => {
+    render(<App />);
+    await signIn();
+    await click('Start voice input');
+    await click(name);
+    expect(stopTrack).toHaveBeenCalledTimes(1);
+    expect(countCalls('POST /api/voice/transcribe')).toBe(0);
+  });
+});
+
 describe('message list', () => {
   it('scrolls to the newest message', async () => {
     render(<App />);

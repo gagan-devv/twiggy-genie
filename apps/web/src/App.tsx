@@ -81,6 +81,8 @@ export function App() {
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [sessionId, setSessionId] = useState<string | undefined>(undefined);
   const [constraints, setConstraints] = useState<AgentConstraintState | null>(null);
+  // Goes up with every New Chat.
+  const [chatNumber, setChatNumber] = useState(0);
   const [messages, setMessages] = useState<ChatMessageItem[]>([]);
   const [cart, setCart] = useState<CartView | null>(null);
   const [pendingConfirmation, setPendingConfirmation] = useState<OrderPreview | null>(null);
@@ -196,10 +198,10 @@ export function App() {
       return true;
     } catch (err) {
       if (epochRef.current !== epoch) return true;
-      // The text goes back into the input, and the turn may have changed something before it failed.
-      setMessages((prev) => prev.filter((m) => m.id !== userMsg.id));
       // The session may already hold limits that the failed message stated.
       if (err instanceof ApiError && err.sessionId) setSessionId(err.sessionId);
+      // The text goes back into the input, and the turn may have changed something before it failed.
+      setMessages((prev) => prev.filter((m) => m.id !== userMsg.id));
       setError(messageOf(err, 'Failed to reach agent'));
       loadCartAndOrder(token);
       return false;
@@ -230,6 +232,7 @@ export function App() {
   async function handleResetChat() {
     if (!token || busy) return;
     const epoch = epochRef.current;
+    setChatNumber((n) => n + 1);
     if (sessionId) {
       // A message sent now would be wiped, and its answer would bring the old session back.
       setResetting(true);
@@ -283,6 +286,7 @@ export function App() {
 
       <main className="main-grid">
         <ChatPanel
+          chatNumber={chatNumber}
           messages={messages}
           sending={sending}
           disabled={cartBusy || resetting}

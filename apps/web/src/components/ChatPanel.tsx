@@ -9,6 +9,8 @@ export interface ChatMessageItem {
 }
 
 interface ChatPanelProps {
+  /** Changes with every new chat: voice input of the chat before is dropped. */
+  chatNumber?: number;
   messages: ChatMessageItem[];
   sending: boolean;
   /** Something else is waiting for the server (a cart change, New Chat): nothing can be sent meanwhile. */
@@ -33,6 +35,7 @@ const QUICK_PROMPTS = [
 ];
 
 export function ChatPanel({
+  chatNumber = 0,
   messages,
   sending,
   disabled = false,
@@ -50,7 +53,17 @@ export function ChatPanel({
   const stopTimerRef = useRef<number | null>(null);
   const startedAtRef = useRef<number>(0);
   const lastSpokenIdRef = useRef<string | null>(null);
+  // Goes up when the chat ends (New Chat, sign-out).
+  const voiceEpochRef = useRef(0);
   const listRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(
+    () => () => {
+      voiceEpochRef.current += 1;
+      if (recorderRef.current?.state === 'recording') recorderRef.current.stop();
+    },
+    [chatNumber],
+  );
 
   // The list scrolls inside the panel, so the newest message has to be brought into view.
   useEffect(() => {
@@ -96,6 +109,7 @@ export function ChatPanel({
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
       const mimeType = pickRecordingType();
       const recorder = new MediaRecorder(stream, mimeType ? { mimeType } : undefined);
+      const epoch = voiceEpochRef.current;
       chunksRef.current = [];
       startedAtRef.current = Date.now();
       recorderRef.current = recorder;
@@ -110,6 +124,7 @@ export function ChatPanel({
         }
         stream.getTracks().forEach((t) => t.stop());
         setRecording(false);
+        if (voiceEpochRef.current !== epoch) return;
         const durationSec = (Date.now() - startedAtRef.current) / 1000;
         const blob = new Blob(chunksRef.current, { type: mimeType ?? recorder.mimeType });
         if (blob.size === 0) return;
@@ -120,12 +135,14 @@ export function ChatPanel({
         setTranscribing(true);
         try {
           const res = await apiClient.transcribeVoice(token, blob, durationSec);
+          if (voiceEpochRef.current !== epoch) return;
           if (res.transcript.trim()) {
             setInput((prev) => (prev ? `${prev} ${res.transcript.trim()}` : res.transcript.trim()));
           } else {
             setVoiceError('No speech detected. Please try again.');
           }
         } catch (err) {
+          if (voiceEpochRef.current !== epoch) return;
           setVoiceError(err instanceof Error ? err.message : 'Voice transcription failed');
         } finally {
           setTranscribing(false);
