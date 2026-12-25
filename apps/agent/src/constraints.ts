@@ -34,6 +34,8 @@ export function createInitialConstraints(profile: UserProfile): ConstraintState 
 export interface TurnConstraintPatch {
   city?: City;
   diet?: Diet;
+  /** Diet named in a dish request ("add a veg biryani"): applies to dishes added in this turn only. */
+  dish_diet?: Diet;
   allergens?: Allergen[];
   max_total?: number;
   max_eta?: number;
