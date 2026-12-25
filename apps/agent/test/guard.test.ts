@@ -570,7 +570,8 @@ const LIMIT_EXAMPLES: Array<[string, Limits]> = [
   ["can't eat fried food with egg", { allergens: ['egg'] }],
   ["can't eat eggs, roasted peanuts or raw milk", { allergens: ['dairy', 'egg', 'peanut'] }],
   ["don't add onions or salted butter", { allergens: ['dairy'] }],
-  ["can't eat spicy food with egg", {}],
+  ["can't eat spicy food with egg", { allergens: ['egg'] }],
+  ["don't want spicy food with egg", {}],
   ["don't bring hot fried paneer", {}],
   ["don't bring cold plain butter naan", {}],
   ["don't put fried onion on the paneer pizza", {}],
@@ -578,6 +579,38 @@ const LIMIT_EXAMPLES: Array<[string, Limits]> = [
   ["can't eat fried food so egg curry with paneer", {}],
   ["skip the cutlery, fried paneer please", {}],
   ["skip the raw onion and get me paneer tikka", {}],
+  // Unknown words before the food do not free it; a taste word does so only in a wish about a dish
+  ["I can't have cow milk", { allergens: ['dairy'] }],
+  ["don't add amul butter", { allergens: ['dairy'] }],
+  ["don't put white butter on it", { allergens: ['dairy'] }],
+  ["can't have refined wheat", { allergens: ['gluten'] }],
+  ["can't eat brown eggs", { allergens: ['egg'] }],
+  ["don't add mixed nuts", { allergens: ['peanut', 'tree_nut'] }],
+  ["can't eat tiger prawns", { allergens: ['shellfish'] }],
+  ["don't add dark soy sauce", { allergens: ['soy'] }],
+  ["can't eat too much cheese", { allergens: ['dairy'] }],
+  ["don't add a lot of butter", { allergens: ['dairy'] }],
+  ["don't give me small amounts of dairy", { allergens: ['dairy'] }],
+  ["my son can't have even small amounts of peanut", { allergens: ['peanut'] }],
+  ["don't give me duck eggs", { allergens: ['egg'] }],
+  ["can't eat eggs or goat cheese", { allergens: ['dairy', 'egg'] }],
+  ['everything except spicy peanuts', { allergens: ['peanut'] }],
+  ['skip the hot milk', { allergens: ['dairy'] }],
+  ["can't eat spicy paneer", { allergens: ['dairy'] }],
+  ["can't eat sweets with milk", { allergens: ['dairy'] }],
+  ["I can't eat street food with peanuts", { allergens: ['peanut'] }],
+  ["can't eat Indian sweets with cashews", { allergens: ['tree_nut'] }],
+  ["can't eat hot dishes with egg", { allergens: ['egg'] }],
+  ["can't eat onion with egg", { allergens: ['egg'] }],
+  ["don't want bread made with egg", { allergens: ['egg'] }],
+  ["don't want spicy bread containing egg", { allergens: ['egg'] }],
+  ["I can't eat eggs so spicy chicken curry please", { allergens: ['egg'] }],
+  ["can't eat egg so big chicken burger please", { allergens: ['egg'] }],
+  ["don't want eggs so spicy chicken curry please", { allergens: ['egg'] }],
+  ["don't give me so spicy food or peanuts", { allergens: ['peanut'] }],
+  ['there are no nuts right?', { allergens: ['peanut', 'tree_nut'] }],
+  ['there is no milk or egg right?', { allergens: ['dairy', 'egg'] }],
+  ['make sure there are no nuts ok?', { allergens: ['peanut', 'tree_nut'] }],
   // The object of an avoiding word, up to the first linking word
   ["don't add anything with egg", { allergens: ['egg'] }],
   ["can't eat a curry with egg", { allergens: ['egg'] }],
@@ -949,6 +982,13 @@ const ORDINARY_ORDERS = [
   'without any extra fee for cheese',
   'hold on, paneer pizza please',
   'skip the onion, naan and paneer please',
+  "can't eat onion with the paneer pizza",
+  "can't have olives with my burger with cheese",
+  "don't make the paneer so spicy",
+  "I don't want to miss the cheese cake",
+  'there are no good paneer places here?',
+  'skip the cutlery and two paneer pizzas',
+  'no delivery charge on paneer pizza?',
 ];
 
 describe('extractTurnConstraints', () => {
@@ -986,7 +1026,7 @@ describe('extractTurnConstraints', () => {
       ['peanuts', 'peanut'], ['paneer', 'dairy'], ['egg', 'egg'], ['prawns', 'shellfish'], ['cashews', 'tree_nut'], ['tofu', 'soy'], ['maida', 'gluten'],
     ] as const;
     const missed: string[] = [];
-    for (const before of ['', 'the ', 'any ', 'any extra ', 'roasted ', 'onion and ', 'onion, garlic and ', 'cheese or any ']) {
+    for (const before of ['', 'the ', 'any ', 'any extra ', 'roasted ', 'zorbly ', 'low fat ', 'too much ', 'a lot of ', 'even small amounts of ', 'onion and ', 'onion, garlic and ', 'cheese or any ']) {
       for (const [food, allergen] of foods) {
         for (const tail of ['', ' please', ' on my burger', ' to the curry']) {
           const message = `${avoid(phrase, before + food)}${tail}`;

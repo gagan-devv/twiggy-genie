@@ -355,6 +355,8 @@ interface Text {
   /** Lists already read, and answers already given. */
   read: Set<string>;
   answers: Map<string, boolean>;
+  /** What foodInside found for a word. */
+  inside: Map<number, number>;
 }
 
 function readText(tokens: string[]): Text {
@@ -396,6 +398,7 @@ function readText(tokens: string[]): Text {
     sameAllergy,
     read: new Set(),
     answers: new Map(),
+    inside: new Map(),
   };
 }
 
@@ -550,7 +553,7 @@ const FOOD_HOLDERS = new Set([
 ]);
 const HOLDS = new Set(['with', 'containing', 'contain', 'contains', 'has', 'have', 'having', 'including', 'like', 'as', 'of', 'from']);
 const DISH_HOLDS = new Set(['with', 'containing', 'contains', 'has', 'have', 'having']);
-/** How a dish is made: "don't make the paneer spicy" refuses no paneer. */
+/** How a dish is made: "don't make the paneer spicy" refuses no paneer. Only after a verb of DISH_WISHES. */
 const HOW_IT_IS = new Set([
   'spicy', 'oily', 'cold', 'hot', 'sweet', 'heavy', 'salty', 'greasy', 'dry', 'soggy', 'mild', 'big', 'small', 'large',
 ]);
@@ -566,6 +569,8 @@ function isPreparation(tokens: string[], i: number): boolean {
   return PREPARED.has(tokens[i]) || (HOW_PREPARED.has(tokens[i]) && PREPARED.has(tokens[i + 1]));
 }
 
+/** "don't WANT spicy paneer" is a wish about the dish; "can't eat spicy paneer" and "skip the hot milk" refuse the food. */
+const DISH_WISHES = new Set(['make', 'bring', 'want', 'give', 'order', 'send']);
 const DEGREE = new Set(['too', 'so', 'very', 'really', 'that', 'extra', 'overly']);
 
 /** After these comes the dish, and no longer what is left out of it: "skip the onion ON the paneer pizza". */
@@ -589,8 +594,32 @@ function linksToDish(tokens: string[], at: number, start: number): boolean {
   const token = tokens[at];
   if (!LINKS_TO_DISH.has(token)) return false;
   if (token === 'of') return !(at > start && isIn(MEASURES, tokens[at - 1]));
-  // "make the paneer so spicy"
-  return !(token === 'so' && HOW_IT_IS.has(tokens[at + 1]));
+  return true;
+}
+
+/** "made with", "cooked in", "fried in": the food behind it is part of what is left out. */
+function isMadeOf(tokens: string[], at: number): boolean {
+  return /^(?:in|from|of|with)$/.test(tokens[at]) && /^(?:cooked|fried|made)$/.test(tokens[at - 1]);
+}
+
+/** Whether a dish is named from `tokens[from]` on: "paneer tikka", "a burger with cheese"; not "egg" or "garlic butter". */
+function namesDish(tokens: string[], from: number): boolean {
+  let isDish = false;
+  for (let at = from; at < tokens.length && !endsClause(tokens[at]) && !isJoin(tokens[at]); at++) {
+    // "soya chaap with gravy": what has a "with" of its own
+    if (tokens[at] === 'with') return isDish || (at > from && !isFood(tokens[at - 1]));
+    if (LINKS_TO_DISH.has(tokens[at])) return isDish;
+    if (allergensOfWord(tokens[at]).length > 0) isDish = false;
+    else isDish ||= isDishNoun(tokens[at]) || dishKindOfWord(tokens[at]) !== undefined || isIn(HOLDING_FOODS, tokens[at]);
+  }
+  return isDish;
+}
+
+/** Whether "too spicy" or "so oily" stands at `tokens[at]`, and no other food behind it: not "so spicy chicken please". */
+function isHowDishIs(tokens: string[], at: number): boolean {
+  let taste = at;
+  while (DEGREE.has(tokens[taste])) taste += 1;
+  return HOW_IT_IS.has(tokens[taste]) && !restOfClause(tokens, taste + 1).some(isFood);
 }
 
 /** "don't want TO EAT eggs", "don't give TO MY SON any egg"; not "don't add to my burger". */
@@ -607,6 +636,15 @@ function isLinkToObject(tokens: string[], i: number): boolean {
  * nothing: in "onion with the cheese burger" the burger is the dish.
  */
 function foodInside(text: Text, i: number): number {
+  let inside = text.inside.get(i);
+  if (inside === undefined) {
+    inside = findFoodInside(text, i);
+    text.inside.set(i, inside);
+  }
+  return inside;
+}
+
+function findFoodInside(text: Text, i: number): number {
   const { tokens, allergens } = text;
   const isGeneric = isIn(FOOD_HOLDERS, tokens[i]) || isIn(GENERIC_DISH_NOUNS, tokens[i]);
   const isDish = isDishNoun(tokens[i]) || dishKindOfWord(tokens[i] ?? '') !== undefined || isIn(HOLDING_FOODS, tokens[i]);
@@ -619,8 +657,7 @@ function foodInside(text: Text, i: number): number {
   for (let at = i + 1; at < tokens.length && !endsClause(tokens[at]) && !isJoin(tokens[at]) && !HOW_IT_IS.has(tokens[at]); at++) {
     const token = tokens[at];
     isAdded ||= isGeneric && ADDED.has(token);
-    const isMade = (token === 'in' || token === 'from' || token === 'of' || token === 'with') && /^(?:cooked|fried|made)$/.test(tokens[at - 1]);
-    const isInside = isMade || (holds.has(token) && token !== 'from' && (!isAdded || !LINKS_TO_DISH.has(token)));
+    const isInside = isMadeOf(tokens, at) || (holds.has(token) && token !== 'from' && (!isAdded || !LINKS_TO_DISH.has(token)));
     if (isInside) {
       let food = at + 1;
       while (OBJECT_LINK.has(tokens[food]) || HOLDS.has(tokens[food]) || isPreparation(tokens, food)) food += 1;
@@ -639,30 +676,37 @@ function foodInside(text: Text, i: number): number {
 }
 
 /**
- * Blocks the allergens that are themselves what is left out from `tokens[start]` on, for
- * "skip", "don't add", "can't eat", "everything except": the first thing named there and
- * the further items of that list, up to a word of LINKS_TO_DISH. "Don't make the paneer
- * spicy", "skip the onion on the paneer pizza" and "skip the line and get me paneer" name
- * something else.
+ * Blocks every allergen in what is left out from `tokens[start]` on, for "skip", "don't
+ * add", "can't eat", "everything except": up to the first word of LINKS_TO_DISH, whatever
+ * stands before the food ("cow milk", "too much cheese"), and the further items of that
+ * list. "Skip the onion on the paneer pizza" and "skip the line and get me paneer" name
+ * something else. After a verb of DISH_WISHES a word of HOW_IT_IS frees the food; after
+ * "eat" and "have" the food behind "with" is left out too, unless a dish is named there.
  */
 function addAvoidedObjects(text: Text, start: number, found: Set<Allergen>): void {
   if (isReadBefore(text, `object ${start}`)) return;
   const { tokens, allergens } = text;
   const isEnd = (i: number) => i >= tokens.length || tokens[i] === '.' || ALLERGY_WORDS.has(tokens[i]);
+  // "don't want to eat"
+  const verb = tokens[start] === 'to' ? tokens[start + 1] : tokens[start - 1];
+  const isEating = verb === 'eat' || verb === 'have';
+  const isWish = DISH_WISHES.has(verb);
   let hasAllergen = false;
   let join = '';
   let i = start;
   for (;;) {
     if (join === 'and' || join === 'aur') {
       // "skip the line and get me paneer"; but "skip the nuts and add dairy too" goes on
-      let verb = i;
-      while (CLAUSE_OPENERS.has(tokens[verb]) && !endsClause(tokens[verb])) verb += 1;
-      if (NEXT_REQUEST.has(tokens[verb]) || phraseAt(tokens, verb, REQUEST_PHRASES) > 0) {
+      let next = i;
+      while (CLAUSE_OPENERS.has(tokens[next]) && !endsClause(tokens[next])) next += 1;
+      if (NEXT_REQUEST.has(tokens[next]) || phraseAt(tokens, next, REQUEST_PHRASES) > 0) {
         for (; hasAllergen && i < tokens.length && !endsClause(tokens[i]); i++) {
           if (isRequestTakenBack(text, i)) for (const allergen of allergens[i]) found.add(allergen);
         }
         return;
       }
+      // "skip the cutlery and two paneer pizzas"
+      if (/^(?:one|two|three|ek|do|\d+)$/.test(tokens[next] ?? '') && namesDish(tokens, next)) return;
     }
     // "do not make it with paneer", "don't add onion or with cheese"
     const isLink = () => (tokens[i] === 'to' ? isLinkToObject(tokens, i) : OBJECT_LINK.has(tokens[i])) || PERSON_WORDS.has(tokens[i]) ||
@@ -670,33 +714,53 @@ function addAvoidedObjects(text: Text, start: number, found: Set<Allergen>): voi
       (tokens[i] === 'with' && (tokens[i - 1] === 'it' || /^(or|ya|nor)$/.test(join)));
     while (isLink()) i += 1;
 
-    const inside = isEnd(i) ? -1 : foodInside(text, i);
-    if (inside >= 0) i = inside;
-
-    if (!isEnd(i) && allergens[i].length > 0) {
-      let last = i;
-      while (last + 1 < tokens.length && allergens[last + 1].length > 0) last += 1;
-      let next = last + 1;
-      while (isFood(tokens[next])) next += 1;
-      const isFine = IS_FINE.test(tokens.slice(next, next + 8).join(' '));
-      while (DEGREE.has(tokens[next])) next += 1;
-      if (!isFine && !HOW_IT_IS.has(tokens[next])) {
-        for (const allergen of allergens.slice(i, last + 1).flat()) found.add(allergen);
-        hasAllergen = true;
-      }
-      i = last + 1;
-    }
-
-    // On to the next item of the list; behind a link the dish begins
+    const first = i;
+    let isFreed = false;
+    let isInHolder = false;
     while (!isEnd(i) && !endsClause(tokens[i]) && !isJoin(tokens[i])) {
-      if (linksToDish(tokens, i, start)) return;
+      const token = tokens[i];
+      if (allergens[i].length > 0) {
+        let last = i;
+        while (last + 1 < tokens.length && allergens[last + 1].length > 0) last += 1;
+        let next = last + 1;
+        while (isFood(tokens[next])) next += 1;
+        const isFine = once(text, `is fine ${next}`, () => IS_FINE.test(tokens.slice(next, next + 8).join(' ')));
+        const isAboutDish = isWish && once(text, `how ${next}`, () => isHowDishIs(tokens, next));
+        if (!isFine && !isFreed && !isAboutDish) {
+          for (const allergen of allergens.slice(i, last + 1).flat()) found.add(allergen);
+          hasAllergen = true;
+        }
+        isInHolder = true;
+        i = last + 1;
+        continue;
+      }
+      if (isMadeOf(tokens, i) || token === 'containing' || (token === 'of' && !linksToDish(tokens, i, start))) {
+        // "spicy bread made with egg", "small amounts of dairy"
+        isFreed = false;
+      } else if (linksToDish(tokens, i, start) && !(token === 'so' && i === first && HOW_IT_IS.has(tokens[i + 1]))) {
+        // "don't give me so spicy food or peanuts" only begins with "so"
+        if (!isEating || token !== 'with' || once(text, `dish ${i}`, () => namesDish(tokens, i + 1))) return;
+      } else if (i > first && REQUEST_VERBS.has(token) && !/^(?:you|i|we|to)$/.test(tokens[i - 1])) {
+        // "can't make dinner tonight order paneer tikka"
+        return;
+      } else if (isWish && HOW_IT_IS.has(token) && !isPreparation(tokens, i)) {
+        isFreed = true;
+      } else if (!isInHolder && !isFreed) {
+        // Only the first dish of an item: "cheese pizza with egg" is left out for its cheese
+        const inside = foodInside(text, i);
+        isInHolder = inside >= 0;
+        if (inside >= 0) {
+          i = inside;
+          continue;
+        }
+      }
       i += 1;
     }
     if (tokens[i] === ',') addPlainList(text, i + 1, text.nextStop[i], found, hasAllergen ? 'allergen' : isFood(tokens[i - 1]) ? 'food' : 'other');
     if (isEnd(i) || !isJoin(tokens[i])) return;
     join = tokens[i];
     i += 1;
-    if (isReadBefore(text, `item ${join} ${hasAllergen} ${i}`)) return;
+    if (isReadBefore(text, `item ${join} ${hasAllergen} ${verb} ${i}`)) return;
   }
 }
 
@@ -854,7 +918,7 @@ const CHARGE_KIND =
   '(?:any|a|the|more|extra|additional|added|hidden|other|delivery|service|packing|packaging|platform|handling|convenience|surge|small|order|late|night)';
 /** Avoiding words that say nothing about a food: "no more than 300", "free of cost". */
 const AVOID_IDIOM = new RegExp(
-  '^(?:dont (?:get me wrong|have (?:much |any )?time)' +
+  '^(?:dont (?:get me wrong|have (?:much |any )?time)|(?:cant|cannot|can not) get enough' +
     '|(?:free of|zero) (?:cost|charges?|delivery|fees?))\\b' +
     '|^no (?:more|less) than (?:(?:rs|inr) )?\\d' +
     // "no delivery charge on the paneer pizza", "without any extra fees"
@@ -1004,12 +1068,14 @@ function joinLines(message: string): string[] {
   return joined;
 }
 
-/** "there are no good paneer places here?" asks; "there is no egg in it?" may still be a wish. */
-const ASKS_IF_NONE = /\b((?:there (?:is|are)|(?:is|are) there) )no (?![^.,;!?\n]*(?:in\b|under|below))(?=[^.,;!?\n]*\?)/gi;
+/** "there are no good paneer places here?" asks for dishes; "there are no nuts right?" is a wish. */
+const ASKS_IF_NONE = /\b((?:there (?:is|are)|(?:is|are) there) )no (?![^.,;!?\n]*(?:in\b|under|below))([^.,;!?\n]*)(?=\?)/gi;
 
 function findAllergens(message: string): Allergen[] {
   const found = new Set<Allergen>();
-  const text = message.replace(ASKS_IF_NONE, '$1not any ');
+  const text = message.replace(ASKS_IF_NONE, (question: string, there: string, asked: string) =>
+    namesDish(toTokens(asked), 0) ? `${there}not any ${asked}` : question,
+  );
   addAllergens(toTokens(text), found);
   // A line break may stand inside a sentence, or end one: what either reading blocks is blocked
   if (/\n/.test(text.trim())) addAllergens(joinLines(text), found);
@@ -1562,6 +1628,6 @@ export const WORD_LISTS: ReadonlyArray<ReadonlySet<string> | ReadonlyMap<string,
   COUNT_LIMIT_BEFORE, LIMIT_BEFORE, LIMIT_AFTER, NOT_A_NOUN, TIME_LIMIT_BEFORE, TIME_LIMIT_AFTER,
   BETWEEN_LIMIT_AND_NUMBER, MINUTE_WORDS, NOT_MONEY_UNITS, CITY_STYLE_WORDS, PLACE_BEFORE, CANCEL_PHRASES,
   CANCEL_FILLER, FAR_REACHING,
-  OBJECT_LINK, FOOD_HOLDERS, HOLDS, DISH_HOLDS, HOW_IT_IS, DEGREE, PREPARED, HOW_PREPARED,
+  OBJECT_LINK, FOOD_HOLDERS, HOLDS, DISH_HOLDS, HOW_IT_IS, DISH_WISHES, DEGREE, PREPARED, HOW_PREPARED,
   AFTER_LAST_FOOD, NOT_PHRASES, NOT_ADVERBS, LINKS_TO_DISH, MEASURES, ADDED, NEXT_REQUEST, HOLDING_FOODS, REFUSALS, NOT_REFUSING, BEFORE_EXCEPTION,
 ];
