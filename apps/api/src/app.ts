@@ -251,9 +251,10 @@ export function createApp(db: Database, options?: CreateAppOptions): Hono<{ Vari
     const { sub } = c.get('auth');
     const rawBody = await c.req.text();
     const body = rawBody ? JSON.parse(rawBody) : {};
+    // The path names the order; an order_id in the body is ignored.
     const { order_id, reason } = parseOrThrow(CancelOrderInputSchema, {
-      order_id: c.req.param('id'),
       ...(typeof body === 'object' && body !== null ? body : {}),
+      order_id: c.req.param('id'),
     });
     const order = await commerce.cancelOrder(sub, order_id, reason);
     return c.json(order);
