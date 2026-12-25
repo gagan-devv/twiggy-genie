@@ -91,7 +91,11 @@ function cartOf(items: CartItemView[]): CartView {
   };
 }
 
-function orderOf(status: OrderStatus, id = ORDER_ID): Order {
+function orderOf(
+  status: OrderStatus,
+  id = ORDER_ID,
+  createdAt = '2026-12-25T10:00:00.000Z',
+): Order {
   return {
     id,
     user_id: USER_ID,
@@ -107,8 +111,8 @@ function orderOf(status: OrderStatus, id = ORDER_ID): Order {
     eta_minutes: 25,
     delivery_address: 'MG Road, Bengaluru',
     events: [],
-    created_at: '2026-12-25T10:00:00.000Z',
-    updated_at: '2026-12-25T10:00:00.000Z',
+    created_at: createdAt,
+    updated_at: createdAt,
   };
 }
 
@@ -337,6 +341,95 @@ describe('order panel and chat replies', () => {
     expect(status.getByText(`Order #${ORDER_ID.slice(0, 8)}`)).toBeInTheDocument();
     expect(sidebar().getByText('Your cart is empty.')).toBeInTheDocument();
     expect(screen.queryByLabelText('Order confirmation')).not.toBeInTheDocument();
+  });
+});
+
+describe('an order never goes back (R3)', () => {
+  const OLD_ID = '66666666-6666-4666-8666-666666666666';
+  const EARLIER = '2026-12-25T08:00:00.000Z';
+
+  async function reply(order: Order) {
+    route('POST /agent/chat', { body: chatReply('Here you are.', { order }) });
+    await say('where is my order?');
+  }
+
+  function shown() {
+    const status = within(screen.getByLabelText('Order status'));
+    return {
+      status: status.getByText(/^[A-Z_]+$/).textContent,
+      id: status.getByText(/^Order #/).textContent,
+    };
+  }
+  const CURRENT = `Order #${ORDER_ID.slice(0, 8)}`;
+
+  it('keeps DELIVERED from the status reads against the older copy in a chat reply', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    route('GET /api/orders', { body: { orders: [orderOf('PLACED')] } });
+    route(`GET /api/orders/${ORDER_ID}`, { body: orderOf('DELIVERED') });
+    render(<App />);
+    await signIn();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(15_000);
+    });
+    await settle();
+    expect(shown().status).toBe('DELIVERED');
+
+    await reply(orderOf('PLACED'));
+    expect(shown().status).toBe('DELIVERED');
+  });
+
+  it.each<[OrderStatus, OrderStatus]>([
+    ['ACCEPTED', 'PLACED'],
+    ['OUT_FOR_DELIVERY', 'PREPARING'],
+    ['CANCELLED', 'OUT_FOR_DELIVERY'],
+    ['CANCELLED', 'DELIVERED'],
+    ['DELIVERED', 'CANCELLED'],
+  ])('keeps %s when a chat reply says %s', async (now, stale) => {
+    render(<App />);
+    await signIn();
+    await reply(orderOf(now));
+    await reply(orderOf(stale));
+    expect(shown().status).toBe(now);
+  });
+
+  it('moves on to a later status and to a newer order from a chat reply', async () => {
+    render(<App />);
+    await signIn();
+    await reply(orderOf('DELIVERED', OLD_ID, EARLIER));
+    await reply(orderOf('PLACED'));
+    expect(shown()).toEqual({ status: 'PLACED', id: CURRENT });
+    await reply(orderOf('PREPARING'));
+    expect(shown().status).toBe('PREPARING');
+  });
+
+  it('does not replace a newer order by an older one from a chat reply', async () => {
+    route('GET /api/orders', { body: { orders: [orderOf('PREPARING')] } });
+    render(<App />);
+    await signIn();
+    await reply(orderOf('PLACED', OLD_ID, EARLIER));
+    expect(shown()).toEqual({ status: 'PREPARING', id: CURRENT });
+  });
+
+  it('does not replace a newer order by an older running one from the order list', async () => {
+    render(<App />);
+    await signIn();
+    await reply(orderOf('PLACED'));
+    route('GET /api/orders', {
+      body: { orders: [orderOf('CANCELLED'), orderOf('PREPARING', OLD_ID, EARLIER)] },
+    });
+    fireEvent.click(screen.getByText('New Chat'));
+    await settle();
+    expect(shown()).toEqual({ status: 'CANCELLED', id: CURRENT });
+  });
+
+  it('keeps the status against an older copy in the order list', async () => {
+    render(<App />);
+    await signIn();
+    await reply(orderOf('OUT_FOR_DELIVERY'));
+    route('GET /api/orders', { body: { orders: [orderOf('ACCEPTED')] } });
+    fireEvent.click(screen.getByText('New Chat'));
+    await settle();
+    expect(shown().status).toBe('OUT_FOR_DELIVERY');
   });
 });
 
