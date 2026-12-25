@@ -57,8 +57,9 @@ export function App() {
   const [order, setOrder] = useState<Order | null>(null);
   const [sending, setSending] = useState(false);
   const [cartBusy, setCartBusy] = useState(false);
+  const [resetting, setResetting] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const busy = sending || cartBusy;
+  const busy = sending || cartBusy || resetting;
 
   // Changes at sign-in and sign-out: an answer to a request of an earlier sign-in is dropped.
   const epochRef = useRef(0);
@@ -203,8 +204,11 @@ export function App() {
     if (!token || busy) return;
     const epoch = epochRef.current;
     if (sessionId) {
+      // A message sent now would be wiped, and its answer would bring the old session back.
+      setResetting(true);
       await apiClient.resetChat(token, sessionId).catch(() => undefined);
       if (epochRef.current !== epoch) return;
+      setResetting(false);
     }
     setSessionId(undefined);
     setMessages([]);
@@ -218,6 +222,7 @@ export function App() {
     epochRef.current += 1;
     setSending(false);
     setCartBusy(false);
+    setResetting(false);
     setError(null);
     setToken(null);
     setProfile(null);
@@ -253,7 +258,7 @@ export function App() {
         <ChatPanel
           messages={messages}
           sending={sending}
-          disabled={cartBusy}
+          disabled={cartBusy || resetting}
           onSend={handleSend}
           token={token}
         />

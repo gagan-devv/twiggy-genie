@@ -467,6 +467,67 @@ describe('quick prompts (R6)', () => {
   });
 });
 
+describe('New Chat while the reset is running (R12)', () => {
+  async function startReset() {
+    const cart = cartOf([BIRYANI]);
+    route('GET /api/cart', { body: cart });
+    render(<App />);
+    await signIn();
+    route('POST /agent/chat', {
+      body: chatReply('Shall I place it?', { cart, pending_confirmation: previewOf(cart) }),
+    });
+    await say('order it');
+    const reset = deferred();
+    route('POST /agent/reset', () => reset.promise);
+    fireEvent.click(screen.getByText('New Chat'));
+    await settle();
+    expect(countCalls('POST /agent/reset')).toBe(1);
+    return reset;
+  }
+
+  it('sends nothing until the reset is finished, then starts a new session', async () => {
+    const reset = await startReset();
+
+    expect(screen.getByLabelText('Chat message')).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Confirm Order' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Empty cart' })).toBeDisabled();
+    expect(screen.getByText('New Chat')).toBeDisabled();
+    await say('make it two');
+    expect(countCalls('POST /agent/chat')).toBe(1);
+
+    reset.resolve({ body: { ok: true } });
+    await settle();
+    expect(screen.queryByLabelText('Order confirmation')).not.toBeInTheDocument();
+    expect(screen.getByLabelText('Chat message')).toBeEnabled();
+
+    route('POST /agent/chat', { body: chatReply('Hello.', {}) });
+    await say('hi');
+    const sent = calls.filter((c) => c.key === 'POST /agent/chat');
+    expect(sent).toHaveLength(2);
+    expect(sent[1].body).toEqual({ message: 'hi' });
+    expect(screen.getByText('Hello.')).toBeInTheDocument();
+  });
+
+  it('can send again when the reset fails', async () => {
+    const reset = await startReset();
+    reset.resolve({ status: 500, body: { error: { code: 'INTERNAL_ERROR', message: 'No.' } } });
+    await settle();
+    expect(screen.getByLabelText('Chat message')).toBeEnabled();
+    expect(screen.queryByText('Shall I place it?')).not.toBeInTheDocument();
+  });
+
+  it('does not block the next sign-in after signing out during a reset', async () => {
+    const reset = await startReset();
+    fireEvent.click(screen.getByText('Sign Out'));
+    await signIn();
+    expect(screen.getByLabelText('Chat message')).toBeEnabled();
+
+    reset.resolve({ body: { ok: true } });
+    await settle();
+    expect(screen.getByLabelText('Chat message')).toBeEnabled();
+  });
+});
+
 describe('order status while an order is running (B2)', () => {
   beforeEach(() => {
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });

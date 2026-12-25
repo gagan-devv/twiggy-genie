@@ -4,7 +4,7 @@ import type { AgentConstraintState } from '../api/client';
 interface ProfileBannerProps {
   profile: UserProfile;
   constraints: AgentConstraintState | null;
-  /** A message or a cart change is on its way; a new chat has to wait for the answer. */
+  /** A message, a cart change or a reset is on its way; a new chat has to wait for the answer. */
   busy?: boolean;
   onResetChat: () => void;
   onLogout: () => void;
