@@ -96,10 +96,15 @@ export async function transcribeWithSarvam(params: {
     );
   }
 
-  const json = (await res.json()) as {
+  // A 200 whose body is not the expected JSON object is a provider failure like any other.
+  const json = (await res.json().catch(() => null)) as {
     transcript?: string;
     language_code?: string | null;
-  };
+  } | null;
+  if (json === null || typeof json !== 'object') {
+    console.error(`Sarvam speech-to-text answered ${res.status} with a body that is not a JSON object`);
+    throw new AppError(ERROR_CODES.VALIDATION_ERROR, TRANSCRIPTION_FAILED_MESSAGE, undefined, 502);
+  }
 
   return {
     transcript: json.transcript ?? '',
