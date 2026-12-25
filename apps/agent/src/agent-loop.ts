@@ -254,8 +254,11 @@ function hasChanges(done: TurnChanges): boolean {
   );
 }
 
-/** The reply when the model stopped answering after this turn had already changed something. */
-function buildFactualReply(session: AgentSession, done: TurnChanges): string {
+/**
+ * What this turn did, said by code. Used when the model stopped answering after the turn had
+ * already changed something (`interrupted`), and when its answer was empty.
+ */
+function buildFactualReply(session: AgentSession, done: TurnChanges, interrupted = true): string {
   const facts: string[] = [];
   if (done.orderPlaced) {
     const o = done.placedOrder;
@@ -288,7 +291,8 @@ function buildFactualReply(session: AgentSession, done: TurnChanges): string {
   for (const tool of new Set(done.unknownOutcome)) {
     facts.push(UNKNOWN_OUTCOME_WORDS[tool] ?? '');
   }
-  return `I could not finish my answer, but this is what was done. ${facts.filter(Boolean).join(' ')}`;
+  const said = facts.filter(Boolean).join(' ');
+  return interrupted ? `I could not finish my answer, but this is what was done. ${said}` : said;
 }
 
 /** True if the text names this amount of rupees: `₹1234`, `₹1,234`, `Rs 1234`, `1234 rupees`. */
@@ -445,7 +449,10 @@ export async function runAgentTurn(params: {
     totalUsage.model = llmOut.usage.model;
 
     if (llmOut.functionCalls.length === 0) {
-      finalReply = llmOut.text?.trim() || 'How else can I help with your order?';
+      // An empty answer after an order, cancel, cart change or preview: say what was done.
+      finalReply =
+        llmOut.text?.trim() ||
+        (hasChanges(done) ? buildFactualReply(session, done, false) : 'How else can I help with your order?');
       break;
     }
 
