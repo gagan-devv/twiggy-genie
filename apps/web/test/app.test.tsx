@@ -433,6 +433,40 @@ describe('an order never goes back (R3)', () => {
   });
 });
 
+describe('quick prompts (R6)', () => {
+  const PROMPT = 'Show me open restaurants near me';
+
+  function failChat() {
+    route('POST /agent/chat', {
+      status: 503,
+      body: { error: { code: 'MODEL_UNAVAILABLE', message: 'Not available right now.' } },
+    });
+  }
+
+  it('puts the text in the input when the message fails', async () => {
+    render(<App />);
+    await signIn();
+    failChat();
+    fireEvent.click(screen.getByRole('button', { name: PROMPT }));
+    await settle();
+
+    expect(screen.getByRole('alert')).toHaveTextContent('Not available right now.');
+    expect(screen.getByLabelText('Chat message')).toHaveValue(PROMPT);
+  });
+
+  it('does not overwrite text the user had already typed', async () => {
+    render(<App />);
+    await signIn();
+    failChat();
+    fireEvent.change(screen.getByLabelText('Chat message'), { target: { value: 'no onions' } });
+    fireEvent.click(screen.getByRole('button', { name: PROMPT }));
+    await settle();
+
+    expect(screen.getByLabelText('Chat message')).toHaveValue('no onions');
+    expect(screen.getByRole('button', { name: PROMPT })).toBeEnabled();
+  });
+});
+
 describe('order status while an order is running (B2)', () => {
   beforeEach(() => {
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
