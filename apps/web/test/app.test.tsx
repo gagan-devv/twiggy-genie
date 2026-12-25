@@ -91,7 +91,11 @@ function cartOf(items: CartItemView[]): CartView {
   };
 }
 
-function orderOf(status: OrderStatus, id = ORDER_ID): Order {
+function orderOf(
+  status: OrderStatus,
+  id = ORDER_ID,
+  createdAt = '2026-12-25T10:00:00.000Z',
+): Order {
   return {
     id,
     user_id: USER_ID,
@@ -107,8 +111,8 @@ function orderOf(status: OrderStatus, id = ORDER_ID): Order {
     eta_minutes: 25,
     delivery_address: 'MG Road, Bengaluru',
     events: [],
-    created_at: '2026-12-25T10:00:00.000Z',
-    updated_at: '2026-12-25T10:00:00.000Z',
+    created_at: createdAt,
+    updated_at: createdAt,
   };
 }
 
@@ -337,6 +341,190 @@ describe('order panel and chat replies', () => {
     expect(status.getByText(`Order #${ORDER_ID.slice(0, 8)}`)).toBeInTheDocument();
     expect(sidebar().getByText('Your cart is empty.')).toBeInTheDocument();
     expect(screen.queryByLabelText('Order confirmation')).not.toBeInTheDocument();
+  });
+});
+
+describe('an order never goes back (R3)', () => {
+  const OLD_ID = '66666666-6666-4666-8666-666666666666';
+  const EARLIER = '2026-12-25T08:00:00.000Z';
+
+  async function reply(order: Order) {
+    route('POST /agent/chat', { body: chatReply('Here you are.', { order }) });
+    await say('where is my order?');
+  }
+
+  function shown() {
+    const status = within(screen.getByLabelText('Order status'));
+    return {
+      status: status.getByText(/^[A-Z_]+$/).textContent,
+      id: status.getByText(/^Order #/).textContent,
+    };
+  }
+  const CURRENT = `Order #${ORDER_ID.slice(0, 8)}`;
+
+  it('keeps DELIVERED from the status reads against the older copy in a chat reply', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    route('GET /api/orders', { body: { orders: [orderOf('PLACED')] } });
+    route(`GET /api/orders/${ORDER_ID}`, { body: orderOf('DELIVERED') });
+    render(<App />);
+    await signIn();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(15_000);
+    });
+    await settle();
+    expect(shown().status).toBe('DELIVERED');
+
+    await reply(orderOf('PLACED'));
+    expect(shown().status).toBe('DELIVERED');
+  });
+
+  it.each<[OrderStatus, OrderStatus]>([
+    ['ACCEPTED', 'PLACED'],
+    ['OUT_FOR_DELIVERY', 'PREPARING'],
+    ['CANCELLED', 'OUT_FOR_DELIVERY'],
+    ['CANCELLED', 'DELIVERED'],
+    ['DELIVERED', 'CANCELLED'],
+  ])('keeps %s when a chat reply says %s', async (now, stale) => {
+    render(<App />);
+    await signIn();
+    await reply(orderOf(now));
+    await reply(orderOf(stale));
+    expect(shown().status).toBe(now);
+  });
+
+  it('moves on to a later status and to a newer order from a chat reply', async () => {
+    render(<App />);
+    await signIn();
+    await reply(orderOf('DELIVERED', OLD_ID, EARLIER));
+    await reply(orderOf('PLACED'));
+    expect(shown()).toEqual({ status: 'PLACED', id: CURRENT });
+    await reply(orderOf('PREPARING'));
+    expect(shown().status).toBe('PREPARING');
+  });
+
+  it('does not replace a newer order by an older one from a chat reply', async () => {
+    route('GET /api/orders', { body: { orders: [orderOf('PREPARING')] } });
+    render(<App />);
+    await signIn();
+    await reply(orderOf('PLACED', OLD_ID, EARLIER));
+    expect(shown()).toEqual({ status: 'PREPARING', id: CURRENT });
+  });
+
+  it('does not replace a newer order by an older running one from the order list', async () => {
+    render(<App />);
+    await signIn();
+    await reply(orderOf('PLACED'));
+    route('GET /api/orders', {
+      body: { orders: [orderOf('CANCELLED'), orderOf('PREPARING', OLD_ID, EARLIER)] },
+    });
+    fireEvent.click(screen.getByText('New Chat'));
+    await settle();
+    expect(shown()).toEqual({ status: 'CANCELLED', id: CURRENT });
+  });
+
+  it('keeps the status against an older copy in the order list', async () => {
+    render(<App />);
+    await signIn();
+    await reply(orderOf('OUT_FOR_DELIVERY'));
+    route('GET /api/orders', { body: { orders: [orderOf('ACCEPTED')] } });
+    fireEvent.click(screen.getByText('New Chat'));
+    await settle();
+    expect(shown().status).toBe('OUT_FOR_DELIVERY');
+  });
+});
+
+describe('quick prompts (R6)', () => {
+  const PROMPT = 'Show me open restaurants near me';
+
+  function failChat() {
+    route('POST /agent/chat', {
+      status: 503,
+      body: { error: { code: 'MODEL_UNAVAILABLE', message: 'Not available right now.' } },
+    });
+  }
+
+  it('puts the text in the input when the message fails', async () => {
+    render(<App />);
+    await signIn();
+    failChat();
+    fireEvent.click(screen.getByRole('button', { name: PROMPT }));
+    await settle();
+
+    expect(screen.getByRole('alert')).toHaveTextContent('Not available right now.');
+    expect(screen.getByLabelText('Chat message')).toHaveValue(PROMPT);
+  });
+
+  it('does not overwrite text the user had already typed', async () => {
+    render(<App />);
+    await signIn();
+    failChat();
+    fireEvent.change(screen.getByLabelText('Chat message'), { target: { value: 'no onions' } });
+    fireEvent.click(screen.getByRole('button', { name: PROMPT }));
+    await settle();
+
+    expect(screen.getByLabelText('Chat message')).toHaveValue('no onions');
+    expect(screen.getByRole('button', { name: PROMPT })).toBeEnabled();
+  });
+});
+
+describe('New Chat while the reset is running (R12)', () => {
+  async function startReset() {
+    const cart = cartOf([BIRYANI]);
+    route('GET /api/cart', { body: cart });
+    render(<App />);
+    await signIn();
+    route('POST /agent/chat', {
+      body: chatReply('Shall I place it?', { cart, pending_confirmation: previewOf(cart) }),
+    });
+    await say('order it');
+    const reset = deferred();
+    route('POST /agent/reset', () => reset.promise);
+    fireEvent.click(screen.getByText('New Chat'));
+    await settle();
+    expect(countCalls('POST /agent/reset')).toBe(1);
+    return reset;
+  }
+
+  it('sends nothing until the reset is finished, then starts a new session', async () => {
+    const reset = await startReset();
+
+    expect(screen.getByLabelText('Chat message')).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Confirm Order' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Empty cart' })).toBeDisabled();
+    expect(screen.getByText('New Chat')).toBeDisabled();
+    await say('make it two');
+    expect(countCalls('POST /agent/chat')).toBe(1);
+
+    reset.resolve({ body: { ok: true } });
+    await settle();
+    expect(screen.queryByLabelText('Order confirmation')).not.toBeInTheDocument();
+    expect(screen.getByLabelText('Chat message')).toBeEnabled();
+
+    route('POST /agent/chat', { body: chatReply('Hello.', {}) });
+    await say('hi');
+    const sent = calls.filter((c) => c.key === 'POST /agent/chat');
+    expect(sent).toHaveLength(2);
+    expect(sent[1].body).toEqual({ message: 'hi' });
+    expect(screen.getByText('Hello.')).toBeInTheDocument();
+  });
+
+  it('can send again when the reset fails', async () => {
+    const reset = await startReset();
+    reset.resolve({ status: 500, body: { error: { code: 'INTERNAL_ERROR', message: 'No.' } } });
+    await settle();
+    expect(screen.getByLabelText('Chat message')).toBeEnabled();
+    expect(screen.queryByText('Shall I place it?')).not.toBeInTheDocument();
+  });
+
+  it('does not block the next sign-in after signing out during a reset', async () => {
+    const reset = await startReset();
+    fireEvent.click(screen.getByText('Sign Out'));
+    await signIn();
+    expect(screen.getByLabelText('Chat message')).toBeEnabled();
+
+    reset.resolve({ body: { ok: true } });
+    await settle();
+    expect(screen.getByLabelText('Chat message')).toBeEnabled();
   });
 });
 

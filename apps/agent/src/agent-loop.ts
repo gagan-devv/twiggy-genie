@@ -45,16 +45,47 @@ const POLICY_REFUSAL_CODES = new Set([
 const PLACE_ORDER_UNKNOWN_REPLY =
   'I sent your order but got no answer, so I do not know whether it was placed. Please check the order panel before you try again. If the order is not there, confirm once more: the confirmation works only once, so it cannot be ordered twice.';
 
-function cartLines(items: CartView['items']): string {
-  return items.map((i) => `${i.quantity} x ${i.name} (${i.dish_id})`).join(', ');
+const MAX_NAME_LENGTH = 80;
+
+/**
+ * A name from the server (dish, restaurant, id) as one short line. Such names are untrusted:
+ * a line break in one could start a fake section of the system prompt.
+ */
+function oneLine(value: unknown): string {
+  const text = String(value ?? '')
+    // eslint-disable-next-line no-control-regex
+    .replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029\s]+/g, ' ')
+    .trim();
+  return text.length > MAX_NAME_LENGTH ? `${text.slice(0, MAX_NAME_LENGTH - 1)}…` : text;
 }
+
+function cartLines(items: CartView['items']): string {
+  return items.map((i) => `${i.quantity} x ${oneLine(i.name)} (${oneLine(i.dish_id)})`).join(', ');
+}
+
+function clearConfirmation(session: AgentSession): void {
+  session.pendingConfirmation = null;
+  session.highValuePromptShown = false;
+}
+
+/** Tools that change something for the user. Without an answer it is unknown whether they did. */
+const UNKNOWN_OUTCOME_WORDS: Record<string, string> = {
+  add_to_cart: 'I do not know whether the change to your cart went through; please check the cart panel.',
+  cancel_order: 'I do not know whether the order was cancelled; please check the order panel.',
+};
+
+/**
+ * Error codes of a tool result that mean "no answer from the API", not a refusal: the MCP server
+ * answers INTERNAL_ERROR when the API was unreachable or failed without a code.
+ */
+const NO_ANSWER_CODES = new Set(['INTERNAL_ERROR', 'TOOL_ERROR']);
 
 export function buildSystemPrompt(session: AgentSession, turn: { dishDiet?: Diet } = {}): string {
   const c = session.constraints;
   const homeCity = session.profile.default_city;
   const cartSummary =
     session.cart && session.cart.items.length > 0
-      ? `${session.cart.item_count} item(s) from ${session.cart.restaurant_name ?? 'N/A'}, total ₹${session.cart.total_inr}: ${cartLines(session.cart.items)}`
+      ? `${session.cart.item_count} item(s) from ${oneLine(session.cart.restaurant_name ?? 'N/A')}, total ₹${session.cart.total_inr}: ${cartLines(session.cart.items)}`
       : 'empty';
 
   const pendingSummary = session.pendingConfirmation
@@ -141,8 +172,7 @@ function updateSessionFromToolResult(
     session.lastReferencedDishIds = cart.items.map((i) => i.dish_id);
     if (toolName === 'add_to_cart') {
       // Any cart mutation invalidates prior confirmation
-      session.pendingConfirmation = null;
-      session.highValuePromptShown = false;
+      clearConfirmation(session);
     }
   }
 
@@ -153,8 +183,7 @@ function updateSessionFromToolResult(
 
   if (toolName === 'place_order' && obj.id && obj.status) {
     session.lastOrder = obj as unknown as Order;
-    session.pendingConfirmation = null;
-    session.highValuePromptShown = false;
+    clearConfirmation(session);
     session.cart = null;
   }
 
@@ -200,8 +229,7 @@ async function loadServerCart(session: AgentSession, mcp: McpClientLike): Promis
     session.pendingConfirmation &&
     session.pendingConfirmation.cart_hash !== session.cart.cart_hash
   ) {
-    session.pendingConfirmation = null;
-    session.highValuePromptShown = false;
+    clearConfirmation(session);
   }
 }
 
@@ -212,10 +240,18 @@ interface TurnChanges {
   cancelledOrder: Order | null;
   cartChanged: boolean;
   previewMade: boolean;
+  /** Changing tools that got no answer this turn: they may or may not have gone through. */
+  unknownOutcome: string[];
 }
 
 function hasChanges(done: TurnChanges): boolean {
-  return Boolean(done.orderPlaced || done.cancelledOrder || done.cartChanged || done.previewMade);
+  return Boolean(
+    done.orderPlaced ||
+      done.cancelledOrder ||
+      done.cartChanged ||
+      done.previewMade ||
+      done.unknownOutcome.length > 0,
+  );
 }
 
 /** The reply when the model stopped answering after this turn had already changed something. */
@@ -249,7 +285,10 @@ function buildFactualReply(session: AgentSession, done: TurnChanges): string {
         : 'Your cart was changed. Nothing has been ordered yet.',
     );
   }
-  return `I could not finish my answer, but this is what was done. ${facts.join(' ')}`;
+  for (const tool of new Set(done.unknownOutcome)) {
+    facts.push(UNKNOWN_OUTCOME_WORDS[tool] ?? '');
+  }
+  return `I could not finish my answer, but this is what was done. ${facts.filter(Boolean).join(' ')}`;
 }
 
 /** True if the text names this amount of rupees: `₹1234`, `₹1,234`, `Rs 1234`, `1234 rupees`. */
@@ -283,7 +322,6 @@ export async function runAgentTurn(params: {
   const { session, message, mcp, llm } = params;
 
   const patch = extractTurnConstraints(message);
-  const constraintsBefore = session.constraints;
   session.constraints = mergeConstraints(session.constraints, patch, session.profile);
 
   await loadServerCart(session, mcp);
@@ -343,8 +381,7 @@ export async function runAgentTurn(params: {
   }
 
   if (session.pendingConfirmation && isExplicitCancellation(message)) {
-    session.pendingConfirmation = null;
-    session.highValuePromptShown = false;
+    clearConfirmation(session);
     const reply = 'Okay, I have cancelled that order confirmation. Your cart is still saved if you want to make changes.';
     session.history.push({ role: 'user', content: message }, { role: 'assistant', content: reply });
     return {
@@ -381,6 +418,7 @@ export async function runAgentTurn(params: {
     cancelledOrder: null,
     cartChanged: false,
     previewMade: false,
+    unknownOutcome: [],
   };
 
   steps: for (let step = 0; step < MAX_LOOP_STEPS; step++) {
@@ -394,8 +432,7 @@ export async function runAgentTurn(params: {
     } catch (err) {
       logFailure('model call failed', err);
       if (!hasChanges(done)) {
-        // Nothing was done for the user: leave the session as it was, so the same message can be sent again.
-        session.constraints = constraintsBefore;
+        // Nothing was done for the user. What the message said (an allergy, a diet, a budget) stays.
         throw new ModelUnavailableError('The model did not answer.');
       }
       finalReply = buildFactualReply(session, done);
@@ -459,8 +496,8 @@ export async function runAgentTurn(params: {
       try {
         rawResult = await mcp.callTool(fc.name, guard.args);
       } catch (err) {
+        if (fc.name in UNKNOWN_OUTCOME_WORDS) done.unknownOutcome.push(fc.name);
         if (fc.name !== 'place_order' && !hasChanges(done)) {
-          session.constraints = constraintsBefore;
           throw err;
         }
         logFailure(`tool call ${fc.name} got no answer`, err);
@@ -475,6 +512,20 @@ export async function runAgentTurn(params: {
       if (rawResult.isError) {
         const errObj = (sanitized ?? {}) as Record<string, unknown>;
         const errCode = typeof errObj.error_code === 'string' ? errObj.error_code : 'TOOL_ERROR';
+        if (NO_ANSWER_CODES.has(errCode)) {
+          if (fc.name === 'place_order') {
+            logFailure('tool call place_order got no answer', errCode);
+            toolCalls.push({ name: fc.name, args: guard.args, ok: false, error_code: 'NO_RESPONSE' });
+            // The confirmation stays: it is single-use on the server, so a repeat cannot order twice.
+            finalReply = PLACE_ORDER_UNKNOWN_REPLY;
+            break steps;
+          }
+          if (fc.name in UNKNOWN_OUTCOME_WORDS) {
+            done.unknownOutcome.push(fc.name);
+            errObj.note =
+              'No answer from the server: it is unknown whether this went through. Tell the user, and check with view_cart or track_order before repeating it.';
+          }
+        }
         if (POLICY_REFUSAL_CODES.has(errCode)) {
           hadPolicyRefusal = true;
         }

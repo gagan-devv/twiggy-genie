@@ -1,5 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
-import type { AuthResponse, CartView, Order, OrderPreview, UserProfile } from '@twiggy/shared';
+import type {
+  AuthResponse,
+  CartView,
+  Order,
+  OrderPreview,
+  OrderStatus,
+  UserProfile,
+} from '@twiggy/shared';
 import { apiClient, type AgentConstraintState } from './api/client';
 import { AuthGate } from './components/AuthGate';
 import { CartOrderSidebar } from './components/CartOrderSidebar';
@@ -10,6 +17,29 @@ const ORDER_POLL_MS = 15_000;
 
 function isRunning(order: Order): boolean {
   return order.status !== 'DELIVERED' && order.status !== 'CANCELLED';
+}
+
+const STATUS_STEP: Record<OrderStatus, number> = {
+  PLACED: 0,
+  ACCEPTED: 1,
+  PREPARING: 2,
+  OUT_FOR_DELIVERY: 3,
+  DELIVERED: 4,
+  CANCELLED: 4,
+};
+
+/**
+ * The order to show when `next` arrives while `shown` is in the panel. Any answer can be an old
+ * copy, so an order's status never goes back, a finished order stays as it ended, and an older
+ * order never replaces a newer one.
+ */
+function latestOrder(shown: Order | null, next: Order): Order {
+  if (!shown) return next;
+  if (shown.id !== next.id) {
+    return Date.parse(next.created_at) < Date.parse(shown.created_at) ? shown : next;
+  }
+  if (!isRunning(shown) && shown.status !== next.status) return shown;
+  return STATUS_STEP[next.status] < STATUS_STEP[shown.status] ? shown : next;
 }
 
 function messageOf(err: unknown, fallback: string): string {
@@ -27,31 +57,29 @@ export function App() {
   const [order, setOrder] = useState<Order | null>(null);
   const [sending, setSending] = useState(false);
   const [cartBusy, setCartBusy] = useState(false);
+  const [resetting, setResetting] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const busy = sending || cartBusy;
+  const busy = sending || cartBusy || resetting;
 
   // Changes at sign-in and sign-out: an answer to a request of an earlier sign-in is dropped.
   const epochRef = useRef(0);
-  // Count every cart and order that was shown. A background read is dropped when something
-  // newer was shown after it started; chat replies and cart changes are always shown.
+  // Counts every cart that was shown. A background read is dropped when something newer was
+  // shown after it started; chat replies and cart changes are always shown.
   const cartShownRef = useRef(0);
-  const orderShownRef = useRef(0);
 
   function showCart(next: CartView | null) {
     cartShownRef.current += 1;
     setCart(next);
   }
 
-  function showOrder(next: Order | null | ((prev: Order | null) => Order | null)) {
-    orderShownRef.current += 1;
-    setOrder(next);
+  function showOrder(next: Order) {
+    setOrder((shown) => latestOrder(shown, next));
   }
 
   /** Reads the saved cart and the latest order that is still running from the server. */
   function loadCartAndOrder(authToken: string) {
     const epoch = epochRef.current;
     const cartShown = cartShownRef.current;
-    const orderShown = orderShownRef.current;
     apiClient
       .getCart(authToken)
       .then((next) => {
@@ -64,10 +92,14 @@ export function App() {
     apiClient
       .listOrders(authToken)
       .then(({ orders }) => {
-        if (epochRef.current !== epoch || orderShownRef.current !== orderShown) return;
-        showOrder(
-          (prev) => orders.find(isRunning) ?? orders.find((o) => o.id === prev?.id) ?? prev,
-        );
+        if (epochRef.current !== epoch) return;
+        setOrder((shown) => {
+          // The shown order may have ended meanwhile, so it is updated before another one is taken.
+          const same = orders.find((o) => o.id === shown?.id);
+          const current = same ? latestOrder(shown, same) : shown;
+          const running = orders.find(isRunning);
+          return running ? latestOrder(current, running) : current;
+        });
       })
       .catch(() => undefined);
   }
@@ -79,12 +111,10 @@ export function App() {
     const epoch = epochRef.current;
     const read = () => {
       if (document.hidden) return;
-      const orderShown = orderShownRef.current;
       apiClient
         .getOrder(token, runningOrderId)
         .then((next) => {
-          if (epochRef.current !== epoch || orderShownRef.current !== orderShown) return;
-          showOrder(next);
+          if (epochRef.current === epoch) showOrder(next);
         })
         .catch(() => undefined);
     };
@@ -174,8 +204,11 @@ export function App() {
     if (!token || busy) return;
     const epoch = epochRef.current;
     if (sessionId) {
+      // A message sent now would be wiped, and its answer would bring the old session back.
+      setResetting(true);
       await apiClient.resetChat(token, sessionId).catch(() => undefined);
       if (epochRef.current !== epoch) return;
+      setResetting(false);
     }
     setSessionId(undefined);
     setMessages([]);
@@ -189,6 +222,7 @@ export function App() {
     epochRef.current += 1;
     setSending(false);
     setCartBusy(false);
+    setResetting(false);
     setError(null);
     setToken(null);
     setProfile(null);
@@ -224,7 +258,7 @@ export function App() {
         <ChatPanel
           messages={messages}
           sending={sending}
-          disabled={cartBusy}
+          disabled={cartBusy || resetting}
           onSend={handleSend}
           token={token}
         />
