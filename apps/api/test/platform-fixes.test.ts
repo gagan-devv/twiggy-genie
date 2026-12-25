@@ -1,10 +1,11 @@
 import { readFileSync } from 'node:fs';
 import { PGlite } from '@electric-sql/pglite';
-import { and, eq } from 'drizzle-orm';
+import { and, eq, inArray } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/pglite';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { AppError } from '@twiggy/shared';
 import { createApp } from '../src/app.js';
+import { CommerceService } from '../src/commerce/service.js';
 import type { Database } from '../src/db/client.js';
 import * as schema from '../src/db/schema.js';
 import { seedDatabase } from '../src/db/seed.js';
@@ -209,6 +210,30 @@ describe('platform fixes: API', () => {
       expect((await refused.json()).error.code).toBe('ORDER_CANNOT_CANCEL');
       expect(await eventStatuses(orderId)).toEqual(['CANCELLED', 'PLACED']);
     });
+  });
+
+  it('R10 the sweeper goes on with the other orders when one of them fails', async () => {
+    const orderIds = [await placeOrder(await newUser()), await placeOrder(await newUser())];
+    await db
+      .update(schema.orders)
+      .set({ createdAt: new Date(Date.now() - 60_000) })
+      .where(inArray(schema.orders.id, orderIds));
+    const advanced = async () =>
+      (await Promise.all(orderIds.map(eventStatuses))).filter((e) => e.includes('PREPARING')).length;
+
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    // The first order that needs a write fails once, as on a lost connection.
+    vi.spyOn(db, 'transaction').mockRejectedValueOnce(new Error('connection lost'));
+    const sweeper = new CommerceService(db);
+
+    await expect(sweeper.syncAllActiveOrders()).resolves.toBeUndefined();
+    expect(await advanced()).toBeGreaterThanOrEqual(1);
+    expect(log).toHaveBeenCalledTimes(1);
+    expect(log.mock.calls[0].join(' ')).toContain('connection lost');
+
+    await sweeper.syncAllActiveOrders();
+    expect(await advanced()).toBe(2);
+    vi.restoreAllMocks();
   });
 
   it('B11 cancels the order named in the path, not one named in the body', async () => {

@@ -137,6 +137,99 @@ describe.skipIf(!databaseUrl)('parallel requests against PostgreSQL', () => {
     }
   });
 
+  // Cart writes and placing an order lock rows of `carts`, `cart_items` and
+  // `order_confirmations`. Taken in different orders they deadlock, which PostgreSQL
+  // ends after a second by failing one request (a 500 here).
+  const RACE_ROUNDS = 6;
+  const patch = (path: string, headers: Record<string, string>, body: unknown) =>
+    fetch(`${base}${path}`, { method: 'PATCH', headers, body: JSON.stringify(body) });
+  const add = (headers: Record<string, string>, dishId: string) =>
+    post('/cart/items', headers, { dish_id: dishId, quantity: 1 });
+
+  it('R9 add against place: no request fails with a deadlock', async () => {
+    for (let round = 0; round < RACE_ROUNDS; round += 1) {
+      const headers = await newUser();
+      expect((await add(headers, 'D0001')).status).toBe(200);
+      const preview = await (await post('/orders/preview', headers)).json();
+
+      const responses = await Promise.all([
+        add(headers, 'D0001'),
+        add(headers, 'D0001'),
+        post('/orders', headers, { confirmation_id: preview.confirmation_id }),
+        add(headers, 'D0001'),
+        add(headers, 'D0001'),
+      ]);
+      // An add is always accepted; the order is placed or refused because the cart changed.
+      expect(statuses(responses).filter((_, i) => i !== 2)).toEqual([200, 200, 200, 200]);
+      expect([201, 409]).toContain(responses[2].status);
+    }
+  }, 60_000);
+
+  it('R9 add against clear and remove: no request fails with a deadlock', async () => {
+    for (let round = 0; round < RACE_ROUNDS; round += 1) {
+      const headers = await newUser();
+      expect((await add(headers, 'D0001')).status).toBe(200);
+
+      const responses = await Promise.all([
+        add(headers, 'D0001'),
+        fetch(`${base}/cart`, { method: 'DELETE', headers }),
+        add(headers, 'D0001'),
+        patch('/cart/items/D0001', headers, { quantity: 0 }),
+        add(headers, 'D0001'),
+      ]);
+      // Removing a dish that a clear has just taken out is a 404; nothing else may fail.
+      expect(statuses(responses).filter((_, i) => i !== 3)).toEqual([200, 200, 200, 200]);
+      expect([200, 404]).toContain(responses[3].status);
+    }
+  }, 60_000);
+
+  it('R9 two confirmations of one cart, placed together, make exactly one order', async () => {
+    for (let round = 0; round < RACE_ROUNDS; round += 1) {
+      const headers = await newUser();
+      expect((await add(headers, 'D0001')).status).toBe(200);
+      const first = await (await post('/orders/preview', headers)).json();
+      const second = await (await post('/orders/preview', headers)).json();
+      expect(second.confirmation_id).not.toBe(first.confirmation_id);
+
+      const responses = await Promise.all([
+        post('/orders', headers, { confirmation_id: first.confirmation_id }),
+        post('/orders', headers, { confirmation_id: second.confirmation_id }),
+      ]);
+      expect(statuses(responses).sort()).toEqual([201, 400]);
+      const refused = responses.find((r) => r.status === 400)!;
+      expect((await refused.json()).error.code).toBe('CART_EMPTY');
+      expect((await (await get('/orders', headers)).json()).orders).toHaveLength(1);
+    }
+  }, 60_000);
+
+  it('R9 place against add of a new dish: the dish is ordered or still in the cart', async () => {
+    for (let round = 0; round < RACE_ROUNDS * 2; round += 1) {
+      const headers = await newUser();
+      expect((await add(headers, 'D0001')).status).toBe(200);
+      const preview = await (await post('/orders/preview', headers)).json();
+
+      // D0002 is another dish of R001.
+      const [placed, added] = await Promise.all([
+        post('/orders', headers, { confirmation_id: preview.confirmation_id }),
+        add(headers, 'D0002'),
+      ]);
+      expect(added.status).toBe(200);
+      expect([201, 409]).toContain(placed.status);
+
+      const cart = await (await get('/cart', headers)).json();
+      const inCart = cart.items.map((i: { dish_id: string }) => i.dish_id).sort();
+      if (placed.status === 201) {
+        // Placed first: the order is the previewed cart, the new dish starts the next cart.
+        const order = await placed.json();
+        expect(order.items.map((i: { dish_id: string }) => i.dish_id)).toEqual(['D0001']);
+        expect(inCart).toEqual(['D0002']);
+      } else {
+        expect((await placed.json()).error.code).toBe('CART_MODIFIED');
+        expect(inCart).toEqual(['D0001', 'D0002']);
+      }
+    }
+  }, 60_000);
+
   it('B10 keeps one event per status when a cancel races with reads of a due order', async () => {
     for (let round = 0; round < ROUNDS; round += 1) {
       const headers = await newUser();
