@@ -1615,4 +1615,135 @@ describe('review round 2', () => {
       expect(json.constraints.allergens).toContain('dairy');
     });
   });
+
+  describe('Q1: every error after the session exists carries the session id and keeps the limits', () => {
+    const secret = 'test-secret';
+    const FIRST = 'I am allergic to dairy, find a dosa';
+
+    async function chat(app: ReturnType<typeof createAgentApp>, body: Record<string, unknown>) {
+      const token = await signJwt({ sub: PROFILE.user_id, email: PROFILE.email, role: 'user' }, { secret });
+      return app.request('/agent/chat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        body: JSON.stringify(body),
+      });
+    }
+
+    /** Runs `fail` the first time only, then `value`. */
+    function failsOnce<T>(fail: () => T, value: T): () => T {
+      let failed = false;
+      return () => {
+        if (failed) return value;
+        failed = true;
+        return fail();
+      };
+    }
+
+    const boom = (): never => {
+      throw new Error(`no connection, url had ?key=${API_KEY}`);
+    };
+
+    const answers = (): LlmClientLike => makeLlm([{ text: 'Here you go.' }]).llm;
+
+    type Clients = Pick<Parameters<typeof createAgentApp>[0] & object, 'createLlm' | 'createMcp'>;
+    const causes: Array<[string, () => Clients]> = [
+      [
+        'a search tool without an answer',
+        () => {
+          const { mcp } = makeMcp({ search_restaurants: boom });
+          const { llm } = makeLlm([call('search_restaurants'), { text: 'Here you go.' }]);
+          return { createLlm: () => llm, createMcp: async () => mcp };
+        },
+      ],
+      [
+        'an MCP client that cannot connect',
+        () => {
+          const llm = answers();
+          const connect = failsOnce<Promise<McpClientLike>>(
+            () => Promise.reject(new Error(`no connection, url had ?key=${API_KEY}`)),
+            Promise.resolve(makeMcp({}).mcp),
+          );
+          return { createLlm: () => llm, createMcp: connect };
+        },
+      ],
+      [
+        'a model client that cannot be created',
+        () => ({
+          createLlm: failsOnce<LlmClientLike>(boom, answers()),
+          createMcp: async () => makeMcp({}).mcp,
+        }),
+      ],
+      [
+        'a tool list that cannot be read',
+        () => {
+          const llm = answers();
+          const { mcp } = makeMcp({});
+          const listTools = failsOnce<Promise<McpToolDefinition[]>>(
+            () => Promise.reject(new Error('socket hang up')),
+            Promise.resolve(TOOLS),
+          );
+          return { createLlm: () => llm, createMcp: async () => ({ ...mcp, listTools }) };
+        },
+      ],
+    ];
+
+    it.each(causes)('%s', async (_cause, clients) => {
+      const app = createAgentApp({
+        jwtSecret: secret,
+        fetchProfile: async () => ({ ...PROFILE, allergens: [] }),
+        ...clients(),
+      });
+
+      const failed = await chat(app, { message: FIRST });
+
+      expect(failed.status).toBe(500);
+      const text = await failed.text();
+      const body = JSON.parse(text) as { error: { code: string }; session_id?: string };
+      expect(body.error.code).toBe('INTERNAL_ERROR');
+      expect(body.session_id).toEqual(expect.stringMatching(/\S/));
+      expect(text).not.toContain(API_KEY);
+      expect(errorLog).toHaveBeenCalled();
+      expect(loggedText()).not.toContain(API_KEY);
+
+      const next = await chat(app, { session_id: body.session_id, message: 'find a dosa place' });
+
+      expect(next.status).toBe(200);
+      const json = (await next.json()) as AgentChatResponse;
+      expect(json.session_id).toBe(body.session_id);
+      expect(json.constraints.allergens).toContain('dairy');
+    });
+
+    it('keeps the answer when closing the MCP client fails', async () => {
+      const { mcp } = makeMcp({});
+      const app = createAgentApp({
+        jwtSecret: secret,
+        fetchProfile: async () => PROFILE,
+        createLlm: answers,
+        createMcp: async () => ({ ...mcp, close: async () => boom() }),
+      });
+
+      const res = await chat(app, { message: 'find a dosa place' });
+
+      expect(res.status).toBe(200);
+      expect(((await res.json()) as AgentChatResponse).reply).toBe('Here you go.');
+      expect(loggedText()).toContain('no connection');
+      expect(loggedText()).not.toContain(API_KEY);
+    });
+
+    it('gives no session id when the profile cannot be read, because no session exists', async () => {
+      const app = createAgentApp({
+        jwtSecret: secret,
+        fetchProfile: async () => boom(),
+        createLlm: answers,
+        createMcp: async () => makeMcp({}).mcp,
+      });
+
+      const res = await chat(app, { message: FIRST });
+
+      expect(res.status).toBe(500);
+      const body = (await res.json()) as Record<string, unknown>;
+      expect(body.error).toMatchObject({ code: 'INTERNAL_ERROR' });
+      expect(body).not.toHaveProperty('session_id');
+    });
+  });
 });

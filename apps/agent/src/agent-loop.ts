@@ -14,6 +14,7 @@ import {
   isExplicitConfirmation,
   isUnderspecifiedRequest,
   mergeConstraints,
+  type TurnConstraintPatch,
 } from './constraints.js';
 import { ModelUnavailableError, redactSecrets } from './gemma.js';
 import { sanitizeToolPayload } from './sanitize.js';
@@ -202,7 +203,7 @@ function toolResultPayload(result: { content: Array<{ type: string; text?: strin
   return sanitizeToolPayload(parseToolJson(rawText)).sanitized;
 }
 
-function logFailure(what: string, err: unknown): void {
+export function logFailure(what: string, err: unknown): void {
   const detail = err instanceof Error ? `${err.name}: ${err.message}` : String(err);
   console.error(`[agent] ${what}: ${redactSecrets(detail)}`);
 }
@@ -317,17 +318,28 @@ function budgetRemark(session: AgentSession): string | null {
   return `Note: this total of ₹${preview.total_inr} is ₹${preview.total_inr - max} over your budget of ₹${max}.`;
 }
 
+/**
+ * Puts the limits a message states (an allergy, a diet, a budget) into the session. A caller that
+ * does something that can fail before the turn calls this first and passes the result on as `patch`.
+ */
+export function applyTurnConstraints(session: AgentSession, message: string): TurnConstraintPatch {
+  const patch = extractTurnConstraints(message);
+  session.constraints = mergeConstraints(session.constraints, patch, session.profile);
+  return patch;
+}
+
 export async function runAgentTurn(params: {
   session: AgentSession;
   message: string;
+  /** What `applyTurnConstraints` returned for this message, if it was already called. */
+  patch?: TurnConstraintPatch;
   mcp: McpClientLike;
   llm: LlmClientLike;
 }): Promise<AgentChatResponse> {
   const startedAt = Date.now();
   const { session, message, mcp, llm } = params;
 
-  const patch = extractTurnConstraints(message);
-  session.constraints = mergeConstraints(session.constraints, patch, session.profile);
+  const patch = params.patch ?? applyTurnConstraints(session, message);
 
   await loadServerCart(session, mcp);
 

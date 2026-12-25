@@ -4,10 +4,10 @@ import {
   verifyJwt,
   type UserProfile,
 } from '@twiggy/shared';
-import { Hono } from 'hono';
+import { Hono, type Context } from 'hono';
 import { cors } from 'hono/cors';
 import { z } from 'zod';
-import { runAgentTurn } from './agent-loop.js';
+import { applyTurnConstraints, logFailure, runAgentTurn } from './agent-loop.js';
 import { createGemmaClient, ModelUnavailableError, redactSecrets } from './gemma.js';
 import { createHttpMcpClient } from './mcp-client.js';
 import { SessionStore } from './session-store.js';
@@ -44,6 +44,22 @@ async function defaultFetchProfile(apiBaseUrl: string, jwtToken: string): Promis
   return UserProfileSchema.parse(body.profile ?? body);
 }
 
+/**
+ * Anything unexpected: a JSON error for the client, the cause only in the server log. With a session,
+ * the body carries its id: it keeps the limits the message stated, and the client goes on with it.
+ */
+function internalError(c: Context, err: unknown, sessionId?: string) {
+  const detail = err instanceof Error ? (err.stack ?? `${err.name}: ${err.message}`) : String(err);
+  console.error(`[agent] ${c.req.method} ${c.req.path} failed: ${redactSecrets(detail)}`);
+  return c.json(
+    {
+      error: { code: 'INTERNAL_ERROR', message: 'Something went wrong on our side. Please try again.' },
+      ...(sessionId === undefined ? {} : { session_id: sessionId }),
+    },
+    500,
+  );
+}
+
 export function createAgentApp(deps: AgentAppDeps = {}): Hono {
   const apiBaseUrl =
     deps.apiBaseUrl ?? process.env.API_URL ?? process.env.API_BASE_URL ?? 'http://localhost:3001';
@@ -54,15 +70,7 @@ export function createAgentApp(deps: AgentAppDeps = {}): Hono {
   const app = new Hono();
   app.use('*', cors());
 
-  // Anything unexpected: a JSON error for the client, the cause only in the server log.
-  app.onError((err, c) => {
-    const detail = err instanceof Error ? (err.stack ?? `${err.name}: ${err.message}`) : String(err);
-    console.error(`[agent] ${c.req.method} ${c.req.path} failed: ${redactSecrets(detail)}`);
-    return c.json(
-      { error: { code: 'INTERNAL_ERROR', message: 'Something went wrong on our side. Please try again.' } },
-      500,
-    );
-  });
+  app.onError((err, c) => internalError(c, err));
 
   app.get('/health', (c) => {
     return c.json({ ok: true, service: 'twiggy-agent' });
@@ -134,19 +142,24 @@ export function createAgentApp(deps: AgentAppDeps = {}): Hono {
       session = store.getOrCreate(userId, sessionId, effectiveProfile);
     }
 
-    const llm = deps.createLlm ? deps.createLlm() : createGemmaClient();
-    const mcp = deps.createMcp ? await deps.createMcp(token) : await createHttpMcpClient(mcpUrl, token);
-
+    // From here on every error answer carries the session id.
+    let mcp: McpClientLike | undefined;
     try {
+      // Before anything that can fail, so that a stated allergy outlives the failure.
+      const patch = applyTurnConstraints(session, parsed.data.message);
+      const llm = deps.createLlm ? deps.createLlm() : createGemmaClient();
+      mcp = deps.createMcp ? await deps.createMcp(token) : await createHttpMcpClient(mcpUrl, token);
+
       const response = await runAgentTurn({
         session,
         message: parsed.data.message,
+        patch,
         mcp,
         llm,
       });
       return c.json(response);
     } catch (err) {
-      if (!(err instanceof ModelUnavailableError)) throw err;
+      if (!(err instanceof ModelUnavailableError)) return internalError(c, err, session.session_id);
       return c.json(
         {
           error: {
@@ -160,7 +173,12 @@ export function createAgentApp(deps: AgentAppDeps = {}): Hono {
         503,
       );
     } finally {
-      await mcp.close?.();
+      // The answer is already decided; a failed close must not turn it into an error.
+      try {
+        await mcp?.close?.();
+      } catch (err) {
+        logFailure('closing the MCP client failed', err);
+      }
     }
   });
 
