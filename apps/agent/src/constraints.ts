@@ -581,11 +581,56 @@ const LINKS_TO_DISH = new Set([
 /** What is left out goes on after "of": "a slice of cheese", "a lot of butter". */
 const MEASURES = new Set([
   'kind', 'type', 'sort', 'form', 'trace', 'bit', 'piece', 'slice', 'lot', 'cube', 'spoon', 'drop', 'pinch', 'amount', 'plate', 'glass', 'cup', 'bowl',
+  'mix', 'hint', 'dash', 'splash', 'handful',
 ]);
 /** "anything EXTRA to the pizza with cheese": something small beside the dish, and no holder of a food. */
 const ADDED = new Set(['else', 'extra', 'more', 'additional', 'other']);
-/** After "and" these begin a request: "skip the line and get me paneer". */
-const NEXT_REQUEST = new Set([...REQUEST_VERBS, ...CONSUME_VERBS, 'serve', 'cook', 'prepare', 'pack', 'deliver', 'place', 'book', 'keep', 'go', 'proceed']);
+/** After "and" and before a food these begin a sentence of their own: "and WE'LL have", "and COULD I get", "aur MUJHE". */
+const NEW_SENTENCE = new Set([
+  'i', 'im', 'ill', 'id', 'ive', 'we', 'well', 'wed', 'weve', 'were', 'you', 'youll', 'youd', 'youre', 'he', 'hes', 'she', 'shes', 'they', 'theyll', 'theyd',
+  'theyre', 'it', 'its', 'itll', 'thats', 'thatll', 'there', 'theres', 'here', 'heres', 'lets', 'whats', 'wheres', 'hows', 'whos', 'everyone', 'everybody',
+  'can', 'could', 'may', 'might', 'must', 'shall', 'should', 'will', 'would', 'is', 'are', 'am', 'was', 'be', 'does', 'did', 'has', 'gonna', 'wanna',
+  'what', 'which', 'how', 'where', 'who', 'why', 'then', 'now', 'so', 'just', 'only', 'instead', 'next', 'later', 'finally', 'afterwards', 'otherwise',
+  'yes', 'yeah', 'ok', 'okay', 'thanks', 'thank', 'sorry',
+  'mujhe', 'mujhko', 'mereko', 'mere', 'main', 'mai', 'hum', 'hume', 'humein', 'hamein', 'hame', 'humko', 'hamare', 'aap', 'tum', 'bas', 'phir', 'fir', 'ab', 'kya', 'sirf',
+  'haan', 'accha', 'achha', 'acha', 'chalo', 'bhai', 'bhaiya', 'bro', 'upar', 'another', 'gimme', 'lemme', 'gotta', 'always',
+]);
+/** What a user asks for with a verb. After "or" the verb is refused as well: "don't add onion or put cheese on it". */
+const NEXT_REQUEST = new Set([
+  ...REQUEST_VERBS, ...CONSUME_VERBS, 'serve', 'cook', 'prepare', 'pack', 'deliver', 'place', 'book', 'keep', 'go', 'proceed',
+  'try', 'need', 'like', 'love', 'prefer', 'enjoy', 'wish', 'hope', 'crave', 'craving', 'having', 'getting', 'ordering', 'taking', 'going', 'looking', 'let', 'tell',
+  'ask', 'see', 'check', 'search', 'look', 'browse', 'say', 'call', 'start', 'finish', 'continue', 'choose', 'pick', 'select', 'grab', 'fetch', 'pass', 'hand',
+  'buy', 'arrange', 'surprise', 'treat', 'help', 'ensure', 'confirm', 'repeat', 'reorder', 'change', 'switch', 'swap', 'replace', 'substitute', 'increase',
+  'sprinkle', 'drizzle', 'spread', 'grate', 'melt', 'toss', 'mix', 'stir', 'pour', 'top', 'garnish', 'fill', 'load', 'throw', 'dump', 'layer', 'cover', 'coat',
+  'brush', 'dip', 'slap', 'crumble', 'squeeze', 'scatter', 'dust', 'chuck', 'stick', 'fry', 'bake', 'grill', 'toast', 'roast', 'heat', 'warm', 'cut', 'slice', 'wrap', 'parcel', 'upgrade', 'combine', 'pair', 'plate',
+  'wants', 'needs', 'likes', 'loves', 'prefers', 'gets', 'takes', 'bhejo', 'bhej', 'dedo', 'dikhao', 'lao', 'mangao', 'mangwao', 'karo', 'banao', 'rakho',
+]);
+/** Refuses the food as well, without being an avoiding phrase: "don't add onion and remove the cheese". */
+const REFUSES_TOO = new Set([
+  'remove', 'removing', 'drop', 'ditch', 'lose', 'delete', 'minus', 'hate', 'hates', 'dislike', 'dislikes', 'detest', 'hata', 'hatao',
+  'dont like', 'dont enjoy', 'dont tolerate', 'doesnt like', 'do not like', 'does not like', 'cant stand', 'cant tolerate', 'cant digest', 'cannot stand', 'cannot tolerate',
+  'cannot digest', 'cut out', 'take out', 'get rid of', 'stay away', 'keep away', 'never any',
+]);
+/** May stand before the article of an item: "and ALSO the cheese", "and ALL the butter". */
+const BEFORE_ARTICLE = new Set([
+  'also', 'even', 'especially', 'mainly', 'mostly', 'particularly', 'definitely', 'certainly', 'maybe', 'perhaps', 'probably', 'all', 'both', 'half', 'please', 'pls', 'kindly',
+  'of', 'to', 'for', 'with', 'not', 'nor', 'neither',
+]);
+const ARTICLES = new Set(['a', 'an', 'the', 'any', 'some', 'my', 'our', 'your', 'this', 'these', 'those', 'that', 'me', 'us', 'him', 'her', 'them']);
+const MORE_OF_IT = new Set(['extra', 'more', 'double', 'triple', 'additional']);
+/** Words that may end an item: "and paneer PLEASE", "and cheese ON IT". */
+const ENDS_ITEM = new Set(['please', 'pls', 'plz', 'thanks', 'thank you', 'too', 'also', 'either', 'bhi', 'hi', 'at all', 'as well', 'on it', 'in it', 'on them', 'in them']);
+/** Behind the food of a new sentence: "and have the cheese TAKEN OUT". */
+const LEFT_OUT = /^(?:out|removed|excluded|omitted|skipped|(?:left|taken|kept) out)\b/;
+/** Behind a food these say something new about it: "and paneer IS my favourite", "aur paneer CHAHIYE". */
+const SAYS_NEW = new RegExp(
+  '^(?:is|are|was|would|will|should|sounds?|looks?|tastes?|goes|works?|instead|hai|hain|hoga|hona|chahiye|chahie|chahiyega|do|de|dedo|dena|dijiye|dijiyega|bhej\\w*|la|lao|laao|lana|' +
+    'zyada|jyada|thoda|laga|lagao|lagado|daal|dal|dalo|daalo|dalna|daalna|bana|banao|banado|karo|kar|kardo|karna|mangao|mangwao|mangwado|manga|milega|milegi|dikha\\w*|khana|khaunga|khaungi|' +
+    'lunga|lungi|lenge|loonga|order|add|(?:i|we) (?:want|need|love|like|will|would)|(?:id|wed) (?:like|love)|(?:ill|well) (?:have|take))\\b',
+);
+/** "and paneer is not good for me": what is said about the food may refuse it. */
+const SAYS_NO =
+  /\b(?:not(?! (?:too|so|very|that|overly|spicy))|never|cant|cannot|dont|doesnt|nahi|nahin|nhi|mat|mana|bad|worse|problem|issue|sick|ill|kills?|hurts?|upsets?|allerg\w*|risky|harmful|forbidden|banned|avoid\w*|removed?|excluded?|omitted|skipped|out|off)\b|^(?:is|are) (?:too|also|as well)$|^(?:because|since|anymore|ever|these days|during|due to)\b/;
 /** Foods of OTHER_FOODS that are dishes and may hold another food: "a lassi with milk". */
 const HOLDING_FOODS = new Set(['naan', 'roti', 'kulcha', 'lassi', 'shake', 'coffee', 'chai', 'tea']);
 
@@ -608,11 +653,84 @@ function namesDish(tokens: string[], from: number): boolean {
   for (let at = from; at < tokens.length && !endsClause(tokens[at]) && !isJoin(tokens[at]); at++) {
     // "soya chaap with gravy": what has a "with" of its own
     if (tokens[at] === 'with') return isDish || (at > from && !isFood(tokens[at - 1]));
-    if (LINKS_TO_DISH.has(tokens[at])) return isDish;
+    if (linksToDish(tokens, at, from)) return isDish;
     if (allergensOfWord(tokens[at]).length > 0) isDish = false;
     else isDish ||= isDishNoun(tokens[at]) || dishKindOfWord(tokens[at]) !== undefined || isIn(HOLDING_FOODS, tokens[at]);
   }
   return isDish;
+}
+
+/**
+ * Whether the words from `tokens[start]` on, behind "and" or "or", are a further item of what is
+ * left out, and no new sentence. An item is a food with small words, words of preparation and at
+ * most two unknown words before it ("the amul butter", "any kind of nuts"), and behind it the end,
+ * "please" or "on it". A pronoun, a modal or a verb before the food makes it a sentence, and so
+ * does what SAYS_NEW behind it. A named dish ("the paneer tikka") and "extra cheese" must have
+ * exactly the form of an item: "extra cheese on the pizza" is ordered.
+ */
+function isFurtherItem(text: Text, start: number, isOr: boolean): boolean {
+  return once(text, `further ${start} ${isOr}`, () => readFurtherItem(text, start, isOr));
+}
+
+function readFurtherItem(text: Text, start: number, isOr: boolean): boolean {
+  const { tokens, allergens } = text;
+  let unknown = 0;
+  let isHolder = false;
+  let isExtra = false;
+  let isDish = false;
+  let at = start;
+  // "and I hate cheese", "and remove the cheese"
+  for (; allergens[at]?.length === 0 && !endsClause(tokens[at]) && !isJoin(tokens[at]); at++) {
+    if (phraseAt(tokens, at, REFUSES_TOO) > 0) return true;
+  }
+  for (at = start; allergens[at]?.length === 0; at++) {
+    const token = tokens[at];
+    if (endsClause(token) || isJoin(token) || ALLERGY_WORDS.has(token)) return true;
+    if (isHolder) continue;
+    const before = tokens[at - 1];
+    if (isIn(FOOD_HOLDERS, token) || (isIn(MEASURES, token) && tokens[at + 1] === 'of')) {
+      isHolder = true;
+    } else if (NEW_SENTENCE.has(token) && !(at > start && before === 'even') && !(token === 'well' && isPreparation(tokens, at + 1))) {
+      return false;
+    } else if (NEXT_REQUEST.has(token)) {
+      if (!isOr) return false;
+    } else if (ARTICLES.has(token)) {
+      // "sprinkle the cheese": an unknown word with an object is a verb
+      if (!isOr && at > start && !BEFORE_ARTICLE.has(before) && !OBJECT_LINK.has(before) && !PERSON_WORDS.has(before)) return false;
+    } else if (PERSON_WORDS.has(token)) {
+      // "my wife wants"; but "don't give my son egg and my daughter any nuts"
+      const next = tokens[at + 1] ?? '.';
+      if (!isFood(next) && !ARTICLES.has(next) && !endsClause(next) && !isJoin(next)) return false;
+    } else if (token === 'for' && at === start && /^(?:me|us)$/.test(tokens[at + 1])) {
+      return false;
+    } else if (LINKS_TO_DISH.has(token)) {
+      if (!isDish || !DISH_HOLDS.has(token)) return true;
+      isHolder = true;
+    } else if (MORE_OF_IT.has(token)) {
+      isExtra = true;
+    } else if (isDishNoun(token) || isIn(HOLDING_FOODS, token)) {
+      isDish = true;
+    } else if (!isFood(token) && !isPreparation(tokens, at) && !HOW_IT_IS.has(token) && !DEGREE.has(token) && !BEFORE_ARTICLE.has(token) &&
+      !OBJECT_LINK.has(token) && !isNumber(token)) {
+      unknown += 1;
+      if (unknown > 2) return false;
+    }
+  }
+  if (at >= tokens.length) return true;
+
+  // "goat cheese", "paneer butter masala", "egg rolls"
+  isDish = false;
+  for (; at < tokens.length && isFood(tokens[at]); at++) {
+    isDish ||= allergens[at].length === 0 && !isIn(GENERIC_DISH_NOUNS, tokens[at]) && !isPreparation(tokens, at) &&
+      (isDishNoun(tokens[at]) || isIn(HOLDING_FOODS, tokens[at]) || dishKindOfWord(tokens[at]) !== undefined);
+  }
+  // "and my usual paneer tikka"
+  if (isDish && /^(?:my|our)$/.test(tokens[start]) && !PERSON_WORDS.has(tokens[start + 1])) return false;
+  while (phraseAt(tokens, at, ENDS_ITEM) > 0) at += phraseAt(tokens, at, ENDS_ITEM);
+  if (at >= tokens.length || endsClause(tokens[at]) || isJoin(tokens[at])) return true;
+  const rest = restOfClause(tokens.slice(at, at + 8), 0).join(' ');
+  if (SAYS_NO.test(rest)) return true;
+  return !SAYS_NEW.test(rest) && !((isDish || isExtra) && !isHolder);
 }
 
 /** Whether "too spicy" or "so oily" stands at `tokens[at]`, and no other food behind it: not "so spicy chicken please". */
@@ -657,6 +775,7 @@ function findFoodInside(text: Text, i: number): number {
   for (let at = i + 1; at < tokens.length && !endsClause(tokens[at]) && !isJoin(tokens[at]) && !HOW_IT_IS.has(tokens[at]); at++) {
     const token = tokens[at];
     isAdded ||= isGeneric && ADDED.has(token);
+    if (isAdded && /^(?:just|only)$/.test(token)) return -1;
     const isInside = isMadeOf(tokens, at) || (holds.has(token) && token !== 'from' && (!isAdded || !LINKS_TO_DISH.has(token)));
     if (isInside) {
       let food = at + 1;
@@ -695,16 +814,18 @@ function addAvoidedObjects(text: Text, start: number, found: Set<Allergen>): voi
   let join = '';
   let i = start;
   for (;;) {
-    if (join === 'and' || join === 'aur') {
+    if (join !== '' && !isFurtherItem(text, i, join !== 'and' && join !== 'aur')) {
       // "skip the line and get me paneer"; but "skip the nuts and add dairy too" goes on
+      for (; i < tokens.length && !endsClause(tokens[i]) && !isReadBefore(text, `taken back ${hasAllergen} ${i}`); i++) {
+        if (allergens[i].length === 0) continue;
+        const isTakenOut = LEFT_OUT.test(tokens.slice(i + 1, i + 3).join(' '));
+        if (isTakenOut || (hasAllergen && isRequestTakenBack(text, i))) for (const allergen of allergens[i]) found.add(allergen);
+      }
+      return;
+    }
+    if (join === 'and' || join === 'aur') {
       let next = i;
       while (CLAUSE_OPENERS.has(tokens[next]) && !endsClause(tokens[next])) next += 1;
-      if (NEXT_REQUEST.has(tokens[next]) || phraseAt(tokens, next, REQUEST_PHRASES) > 0) {
-        for (; hasAllergen && i < tokens.length && !endsClause(tokens[i]); i++) {
-          if (isRequestTakenBack(text, i)) for (const allergen of allergens[i]) found.add(allergen);
-        }
-        return;
-      }
       // "skip the cutlery and two paneer pizzas"
       if (/^(?:one|two|three|ek|do|\d+)$/.test(tokens[next] ?? '') && namesDish(tokens, next)) return;
     }
@@ -740,6 +861,9 @@ function addAvoidedObjects(text: Text, start: number, found: Set<Allergen>): voi
       } else if (linksToDish(tokens, i, start) && !(token === 'so' && i === first && HOW_IT_IS.has(tokens[i + 1]))) {
         // "don't give me so spicy food or peanuts" only begins with "so"
         if (!isEating || token !== 'with' || once(text, `dish ${i}`, () => namesDish(tokens, i + 1))) return;
+      } else if (i > start && /^(?:just|only)$/.test(token) && !HOLDS.has(tokens[i - 1]) && !/^(?:that|which|even)$/.test(tokens[i - 1])) {
+        // "I don't want anything else just the paneer tikka"
+        return;
       } else if (i > first && REQUEST_VERBS.has(token) && !/^(?:you|i|we|to)$/.test(tokens[i - 1])) {
         // "can't make dinner tonight order paneer tikka"
         return;
@@ -916,13 +1040,15 @@ function readDenial(text: Text, i: number, found: Set<Allergen>): void {
 
 const CHARGE_KIND =
   '(?:any|a|the|more|extra|additional|added|hidden|other|delivery|service|packing|packaging|platform|handling|convenience|surge|small|order|late|night)';
+/** "no delivery charge on the paneer pizza", "without any extra fees" */
+const NO_CHARGES = new RegExp(
+  `^(?:no|without) (?:${CHARGE_KIND} ){0,3}(?:(?:sur)?charges?|fees?|costs?|tax|taxes|gst|tips?|(?:min|minimum)(?: (?:order|amount|value|bill))?)\\b`,
+);
 /** Avoiding words that say nothing about a food: "no more than 300", "free of cost". */
 const AVOID_IDIOM = new RegExp(
   '^(?:dont (?:get me wrong|have (?:much |any )?time)|(?:cant|cannot|can not) get enough' +
     '|(?:free of|zero) (?:cost|charges?|delivery|fees?))\\b' +
-    '|^no (?:more|less) than (?:(?:rs|inr) )?\\d' +
-    // "no delivery charge on the paneer pizza", "without any extra fees"
-    `|^(?:no|without) (?:${CHARGE_KIND} ){0,3}(?:(?:sur)?charges?|fees?|costs?|tax|taxes|gst|tips?|(?:min|minimum)(?: (?:order|amount|value|bill))?)\\b`,
+    '|^no (?:more|less) than (?:(?:rs|inr) )?\\d',
 );
 /** Words that refuse what follows them. */
 const REFUSALS = new Set([
@@ -934,6 +1060,7 @@ const NOT_REFUSING = new Set(['forget', 'hesitate', 'mind', 'worry', 'care', 'fa
 const BEFORE_EXCEPTION = new Set([
   'eating', 'having', 'ordering', 'show', 'suggest', 'recommend', 'serve', 'buy', 'need', 'like', 'try', 'find', 'let', 'be', 'would',
   'will', 'should', 'can', 'could', 'ever', 'really', 'please', 'pls', 'for', 'today', 'tonight', 'now', 'here', 'home', 'just', 'with',
+  'think', 'imagine', 'of',
 ]);
 /** These reach to the end of the sentence, other avoiding words only to what they are about. */
 const FAR_REACHING = new Set(['no', 'without', 'avoid', 'exclude']);
@@ -982,13 +1109,25 @@ function isLeavingOutRefused(tokens: string[], i: number): boolean {
   return false;
 }
 
+/** "no extra charges or peanuts": no charge is a food, but the list may go on with one. */
+function addAllergensAfterCharges(text: Text, start: number, found: Set<Allergen>): void {
+  const { tokens } = text;
+  for (let i = start; i < tokens.length && !endsClause(tokens[i]) && !(LINKS_TO_DISH.has(tokens[i]) && tokens[i] !== 'of'); i++) {
+    if (!isJoin(tokens[i])) continue;
+    if (!isFurtherItem(text, i + 1, false)) return;
+    if (text.nextAllergen[i + 1] < tokens.length) addAllergensAfter(text, i + 1, 'without', found);
+  }
+}
+
 function addAllergens(tokens: string[], found: Set<Allergen>): void {
   const text = readText(tokens);
   tokens.forEach((token, i) => {
     // "no peanuts", "can't eat peanuts"; but "no allergies" and the answer "no, paneer" name nothing
     const avoidLength = avoidingPhraseAt(tokens, i);
     const isAnswer = token === 'no' && tokens[i + 1] === ',';
-    if (avoidLength > 0 && !isAnswer && !AVOID_IDIOM.test(tokens.slice(i, i + 6).join(' '))) {
+    if (avoidLength > 0 && NO_CHARGES.test(tokens.slice(i, i + 6).join(' '))) {
+      addAllergensAfterCharges(text, i, found);
+    } else if (avoidLength > 0 && !isAnswer && !AVOID_IDIOM.test(tokens.slice(i, i + 6).join(' '))) {
       if (FAR_REACHING.has(token)) {
         const head = token === 'no' ? 'no' : token === 'avoid' || token === 'exclude' ? 'avoid' : 'without';
         addAllergensAfter(text, i + avoidLength, head, found);
@@ -1629,5 +1768,6 @@ export const WORD_LISTS: ReadonlyArray<ReadonlySet<string> | ReadonlyMap<string,
   BETWEEN_LIMIT_AND_NUMBER, MINUTE_WORDS, NOT_MONEY_UNITS, CITY_STYLE_WORDS, PLACE_BEFORE, CANCEL_PHRASES,
   CANCEL_FILLER, FAR_REACHING,
   OBJECT_LINK, FOOD_HOLDERS, HOLDS, DISH_HOLDS, HOW_IT_IS, DISH_WISHES, DEGREE, PREPARED, HOW_PREPARED,
-  AFTER_LAST_FOOD, NOT_PHRASES, NOT_ADVERBS, LINKS_TO_DISH, MEASURES, ADDED, NEXT_REQUEST, HOLDING_FOODS, REFUSALS, NOT_REFUSING, BEFORE_EXCEPTION,
+  AFTER_LAST_FOOD, NOT_PHRASES, NOT_ADVERBS, LINKS_TO_DISH, MEASURES, ADDED, NEXT_REQUEST,
+  NEW_SENTENCE, REFUSES_TOO, BEFORE_ARTICLE, ARTICLES, MORE_OF_IT, ENDS_ITEM, HOLDING_FOODS, REFUSALS, NOT_REFUSING, BEFORE_EXCEPTION,
 ];
