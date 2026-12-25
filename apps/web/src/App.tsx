@@ -7,7 +7,7 @@ import type {
   OrderStatus,
   UserProfile,
 } from '@twiggy/shared';
-import { apiClient, type AgentConstraintState } from './api/client';
+import { ApiError, apiClient, type AgentConstraintState } from './api/client';
 import { AuthGate } from './components/AuthGate';
 import { CartOrderSidebar } from './components/CartOrderSidebar';
 import { ChatPanel, type ChatMessageItem } from './components/ChatPanel';
@@ -198,6 +198,8 @@ export function App() {
       if (epochRef.current !== epoch) return true;
       // The text goes back into the input, and the turn may have changed something before it failed.
       setMessages((prev) => prev.filter((m) => m.id !== userMsg.id));
+      // The session may already hold limits that the failed message stated.
+      if (err instanceof ApiError && err.sessionId) setSessionId(err.sessionId);
       setError(messageOf(err, 'Failed to reach agent'));
       loadCartAndOrder(token);
       return false;

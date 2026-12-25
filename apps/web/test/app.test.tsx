@@ -517,6 +517,46 @@ describe('quick prompts (R6)', () => {
   });
 });
 
+describe('session of a failed message (S4)', () => {
+  const SESSION = '88888888-8888-4888-8888-888888888888';
+
+  async function failFirst(body: object) {
+    render(<App />);
+    await signIn();
+    route('POST /agent/chat', {
+      status: 503,
+      body: { error: { code: 'MODEL_UNAVAILABLE', message: 'Not available right now.' }, ...body },
+    });
+    await say('I am allergic to dairy');
+    expect(screen.getByRole('alert')).toHaveTextContent('Not available right now.');
+    route('POST /agent/chat', { body: chatReply('Hello.', {}) });
+  }
+
+  const sent = () => calls.filter((c) => c.key === 'POST /agent/chat').map((c) => c.body);
+
+  it('goes on with the session id of the error body', async () => {
+    await failFirst({ session_id: SESSION });
+    await say('hi');
+    expect(sent()[1]).toEqual({ session_id: SESSION, message: 'hi' });
+  });
+
+  it('sends no session id when the error body has none', async () => {
+    await failFirst({});
+    await say('hi');
+    expect(sent()[1]).toEqual({ message: 'hi' });
+  });
+
+  it('starts fresh after New Chat, and resets the kept session', async () => {
+    await failFirst({ session_id: SESSION });
+    route('POST /agent/reset', { body: { ok: true } });
+    fireEvent.click(screen.getByText('New Chat'));
+    await settle();
+    expect(calls.find((c) => c.key === 'POST /agent/reset')?.body).toEqual({ session_id: SESSION });
+    await say('hi');
+    expect(sent()[1]).toEqual({ message: 'hi' });
+  });
+});
+
 describe('New Chat while the reset is running (R12)', () => {
   async function startReset() {
     const cart = cartOf([BIRYANI]);
