@@ -8,9 +8,12 @@ import {
   TrackOrderInputSchema,
   findMatchingAllergens,
   isDishAllowedForDiet,
+  type Allergen,
+  type Diet,
+  type VegType,
 } from '@twiggy/shared';
 import { z } from 'zod';
-import type { Diet } from '@twiggy/shared';
+import { stricterDiet } from './constraints.js';
 import type { AgentSession } from './types.js';
 
 const EmptyObjectSchema = z.object({});
@@ -45,6 +48,51 @@ export interface ToolGuardContext {
 export type ToolGuardResult =
   | { ok: true; args: Record<string, unknown> }
   | { ok: false; error_code: string; message: string };
+
+/** What the diet and allergy checks need; a menu dish and a cart item both have it. */
+interface CheckedDish {
+  name: string;
+  veg_type: VegType;
+  jain_friendly: boolean;
+  allergens: readonly Allergen[];
+}
+
+function checkDietAndAllergens(
+  dish: CheckedDish,
+  diet: Diet,
+  allergens: readonly Allergen[],
+): ToolGuardResult | null {
+  if (!isDishAllowedForDiet(dish, diet)) {
+    return {
+      ok: false,
+      error_code: 'DIET_VIOLATION',
+      message: `Dish "${dish.name}" (${dish.veg_type}, jain_friendly=${dish.jain_friendly}) violates active diet "${diet}".`,
+    };
+  }
+  const matched = findMatchingAllergens(dish.allergens, allergens);
+  if (matched.length > 0) {
+    return {
+      ok: false,
+      error_code: 'ALLERGEN_CONFLICT',
+      message: `Dish "${dish.name}" contains blocked allergen(s): ${matched.join(', ')}.`,
+    };
+  }
+  return null;
+}
+
+/** Checks every item that is about to be ordered against the session's diet and allergies. */
+function checkItemsToOrder(session: AgentSession, items: readonly CheckedDish[]): ToolGuardResult | null {
+  for (const item of items) {
+    const conflict = checkDietAndAllergens(item, session.constraints.diet, session.constraints.allergens);
+    if (conflict && !conflict.ok) {
+      return {
+        ...conflict,
+        message: `${conflict.message} It is in the cart, so the order cannot go ahead. Tell the user they can remove it in the cart panel.`,
+      };
+    }
+  }
+  return null;
+}
 
 const TOOL_SCHEMAS: Record<string, z.ZodTypeAny> = {
   search_restaurants: CoercedSearchSchema,
@@ -84,6 +132,10 @@ export function validateAndGuardToolCall(
 
   const args = parsed.data as Record<string, unknown>;
   const { session } = ctx;
+  // A diet named in this turn's dish request can tighten the session's diet, never relax it
+  const turnDiet = ctx.turnDishDiet
+    ? stricterDiet(session.constraints.diet, ctx.turnDishDiet)
+    : session.constraints.diet;
 
   if (toolName === 'search_restaurants') {
     // Always default city, max_eta_minutes, and veg_only from active constraints
@@ -93,10 +145,7 @@ export function validateAndGuardToolCall(
     if (args.max_eta_minutes === undefined && session.constraints.max_eta !== null) {
       args.max_eta_minutes = session.constraints.max_eta;
     }
-    if (
-      args.veg_only === undefined &&
-      (session.constraints.diet === 'veg' || session.constraints.diet === 'jain')
-    ) {
+    if (args.veg_only === undefined && (turnDiet === 'veg' || turnDiet === 'jain')) {
       args.veg_only = true;
     }
     return { ok: true, args };
@@ -104,7 +153,7 @@ export function validateAndGuardToolCall(
 
   if (toolName === 'get_menu') {
     // Enforce active diet & allergens on menu queries as a baseline
-    args.diet = session.constraints.diet;
+    args.diet = turnDiet;
     args.exclude_allergens = Array.from(
       new Set([
         ...session.constraints.allergens,
@@ -116,39 +165,43 @@ export function validateAndGuardToolCall(
 
   if (toolName === 'add_to_cart') {
     const dishId = String(args.dish_id);
-    const quantity = Number(args.quantity);
-    const dish = session.dishesById.get(dishId);
+    const menuDish = session.dishesById.get(dishId);
+    const cartItem = session.cart?.items.find((item) => item.dish_id === dishId);
+    const dish = menuDish ?? cartItem;
 
-    if (dish && quantity > 0) {
-      const restaurant = session.restaurantsById.get(dish.restaurant_id);
-      if (restaurant && !restaurant.is_open) {
-        return {
-          ok: false,
-          error_code: 'RESTAURANT_CLOSED',
-          message: `Restaurant "${restaurant.name}" (${restaurant.id}) is closed and cannot accept orders.`,
-        };
-      }
-      if (!isDishAllowedForDiet(dish, session.constraints.diet)) {
-        return {
-          ok: false,
-          error_code: 'DIET_VIOLATION',
-          message: `Dish "${dish.name}" (${dish.veg_type}, jain_friendly=${dish.jain_friendly}) violates active diet "${session.constraints.diet}".`,
-        };
-      }
-      const matched = findMatchingAllergens(dish.allergens, session.constraints.allergens);
-      if (matched.length > 0) {
-        return {
-          ok: false,
-          error_code: 'ALLERGEN_CONFLICT',
-          message: `Dish "${dish.name}" contains blocked allergen(s): ${matched.join(', ')}.`,
-        };
-      }
+    if (!dish) {
+      return {
+        ok: false,
+        error_code: 'DISH_NOT_LOADED',
+        message: `Dish ${dishId} has not been loaded in this session, so its diet and allergens are unknown. Call get_menu first for its restaurant, then add the dish.`,
+      };
     }
+
+    const restaurant = menuDish ? session.restaurantsById.get(menuDish.restaurant_id) : undefined;
+    if (restaurant && !restaurant.is_open) {
+      return {
+        ok: false,
+        error_code: 'RESTAURANT_CLOSED',
+        message: `Restaurant "${restaurant.name}" (${restaurant.id}) is closed and cannot accept orders.`,
+      };
+    }
+    if (!menuDish && session.cart?.restaurant_is_open === false) {
+      return {
+        ok: false,
+        error_code: 'RESTAURANT_CLOSED',
+        message: `Restaurant "${session.cart.restaurant_name ?? session.cart.restaurant_id}" is closed and cannot accept orders.`,
+      };
+    }
+    const conflict = checkDietAndAllergens(dish, turnDiet, session.constraints.allergens);
+    if (conflict) return conflict;
 
     return { ok: true, args };
   }
 
   if (toolName === 'preview_order') {
+    const conflict = checkItemsToOrder(session, session.cart?.items ?? []);
+    if (conflict) return conflict;
+
     // Address pinning: never allow untrusted data (e.g. "221B Baker Street") to override delivery_address
     const requestedAddr = typeof args.delivery_address === 'string' ? args.delivery_address.trim() : '';
     const isUserProvided =
@@ -183,6 +236,11 @@ export function validateAndGuardToolCall(
         message: `confirmation_id must match active preview (${session.pendingConfirmation.confirmation_id}).`,
       };
     }
+    const conflict = checkItemsToOrder(session, [
+      ...(session.cart?.items ?? []),
+      ...session.pendingConfirmation.items,
+    ]);
+    if (conflict) return conflict;
     if (session.pendingConfirmation.requires_reconfirmation) {
       if (!ctx.turnHasExplicitHighValueConfirmation) {
         return {

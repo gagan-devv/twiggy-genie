@@ -1,0 +1,565 @@
+import { describe, expect, it } from 'vitest';
+import type { Allergen, CartItemView, CartView, Diet, Dish, OrderPreview, UserProfile } from '@twiggy/shared';
+import {
+  createInitialConstraints,
+  extractTurnConstraints,
+  isExplicitCancellation,
+  isExplicitConfirmation,
+  mergeConstraints,
+} from '../src/constraints.js';
+import { SessionStore } from '../src/session-store.js';
+import { validateAndGuardToolCall } from '../src/tool-guard.js';
+
+const NONVEG_PROFILE: UserProfile = {
+  user_id: '11111111-1111-4111-8111-111111111111',
+  email: 'user@example.com',
+  name: 'Aarav',
+  diet: 'nonveg',
+  allergens: [],
+  default_city: 'Bengaluru',
+  default_address: '100 Feet Road, Indiranagar, Bengaluru',
+  default_lat: 12.97,
+  default_lng: 77.64,
+  budget_cap: null,
+};
+
+type Reading = 'confirm' | 'cancel' | 'neither';
+
+// What a message means while a preview is waiting for the user's answer.
+const CONFIRMATION_EXAMPLES: Array<[string, Reading]> = [
+  // Worked before and must keep working
+  ['yes', 'confirm'],
+  ['Yes', 'confirm'],
+  ['YES!', 'confirm'],
+  ['yeah', 'confirm'],
+  ['yep.', 'confirm'],
+  ['confirm', 'confirm'],
+  ['Confirmed', 'confirm'],
+  ['confirm order', 'confirm'],
+  ['go ahead', 'confirm'],
+  ['place order', 'confirm'],
+  ['place the order', 'confirm'],
+  ['proceed', 'confirm'],
+  ['ok', 'confirm'],
+  ['Okay!', 'confirm'],
+  ['sure', 'confirm'],
+  ['do it', 'confirm'],
+  ['approve', 'confirm'],
+  ['approved', 'confirm'],
+  ['haan', 'confirm'],
+  ['haan ji', 'confirm'],
+  ['Haanji', 'confirm'],
+  ['theek hai', 'confirm'],
+  ['Theek hai!', 'confirm'],
+  ['kar do', 'confirm'],
+  ['kardo', 'confirm'],
+  ['Yes, confirm', 'confirm'],
+  ['yes,confirm', 'confirm'],
+  ['yes please confirm', 'confirm'],
+  ['Yes, go ahead', 'confirm'],
+  ['yes place the order', 'confirm'],
+  ['Yes, confirm and place the order', 'confirm'],
+  ['Yes, please confirm and place the order now.', 'confirm'],
+  ['Yes, I understand the total is over 2000 rupees. Please confirm and place the order.', 'confirm'],
+  ['Yes, I understand the total is over ₹2,000. Please confirm.', 'confirm'],
+  ['haan ji, order kar do', 'confirm'],
+  ['theek hai, kar do', 'confirm'],
+  ['ok confirm kar do', 'confirm'],
+  ['Yes please, thank you', 'confirm'],
+
+  // B3: cancelling, also in Hinglish
+  ['cancel kar do', 'cancel'],
+  ['order cancel kar do', 'cancel'],
+  ['nahi, cancel kar do', 'cancel'],
+  ['mat kar do', 'cancel'],
+  ['theek hai nahi chahiye', 'cancel'],
+  ['cancel it please', 'cancel'],
+  ['Cancel it, please.', 'cancel'],
+  ['no', 'cancel'],
+  ['No!', 'cancel'],
+  ['nope', 'cancel'],
+  ['cancel', 'cancel'],
+  ['CANCEL', 'cancel'],
+  ['stop', 'cancel'],
+  ['nevermind', 'cancel'],
+  ['never mind', 'cancel'],
+  ['abort', 'cancel'],
+  ["don't order", 'cancel'],
+  ['dont place the order', 'cancel'],
+  ['nahi', 'cancel'],
+  ['Nahi.', 'cancel'],
+  ['mat karo', 'cancel'],
+  ['nahi chahiye', 'cancel'],
+  ['rehne do', 'cancel'],
+  ['no thanks', 'cancel'],
+  ['yes cancel it', 'cancel'],
+  ['haan cancel kar do', 'cancel'],
+  ["no, don't confirm", 'cancel'],
+
+  // Changes, postponing, questions and anything unclear: neither
+  ['theek hai, but change the address first', 'neither'],
+  ['yes but make it two', 'neither'],
+  ['should I confirm?', 'neither'],
+  ['confirm?', 'neither'],
+  ['ok?', 'neither'],
+  ['kar do?', 'neither'],
+  ['yes, and add a coke', 'neither'],
+  ['ok, add one more', 'neither'],
+  ['haan, ek aur add kar do', 'neither'],
+  ['biryani add kar do', 'neither'],
+  ['address change kar do', 'neither'],
+  ['quantity do kar do', 'neither'],
+  ['theek hai, baad mein', 'neither'],
+  ['yes, later', 'neither'],
+  ['ok wait', 'neither'],
+  ['ruko, theek hai', 'neither'],
+  ['is that ok', 'neither'],
+  ['ok is that the total', 'neither'],
+  ['can you confirm the price', 'neither'],
+  ['yes show me the menu', 'neither'],
+  ['confirm the address', 'neither'],
+  ['not sure', 'neither'],
+  ['maybe', 'neither'],
+  ['yes नहीं', 'neither'],
+  ['no onions', 'neither'],
+  ['no, make it two instead', 'neither'],
+  ['cancel my previous order', 'neither'],
+  ['cancel?', 'neither'],
+  ['what is the total', 'neither'],
+  ['', 'neither'],
+  ['   ', 'neither'],
+];
+
+describe('isExplicitConfirmation / isExplicitCancellation', () => {
+  it.each(CONFIRMATION_EXAMPLES)('%j is read as %s', (message, reading) => {
+    expect({
+      confirm: isExplicitConfirmation(message),
+      cancel: isExplicitCancellation(message),
+    }).toEqual({ confirm: reading === 'confirm', cancel: reading === 'cancel' });
+  });
+
+  it('has at least 25 examples', () => {
+    expect(CONFIRMATION_EXAMPLES.length).toBeGreaterThanOrEqual(25);
+  });
+});
+
+interface Limits {
+  allergens?: Allergen[];
+  diet?: Diet;
+  dish_diet?: Diet;
+  max_total?: number;
+  max_eta?: number;
+}
+
+// Every limit not named in a row must be absent from the result.
+const LIMIT_EXAMPLES: Array<[string, Limits]> = [
+  // B6: allergies
+  ['allergic to peanuts, dairy and soy', { allergens: ['dairy', 'peanut', 'soy'] }],
+  ['I am allergic to peanuts,dairy,soy', { allergens: ['dairy', 'peanut', 'soy'] }],
+  ['Allergic to PEANUTS, DAIRY, AND SOY.', { allergens: ['dairy', 'peanut', 'soy'] }],
+  ['allergic to peanuts and dairy', { allergens: ['dairy', 'peanut'] }],
+  ['peanut allergy, order biryani', { allergens: ['peanut'] }],
+  ['I have a peanut allergy', { allergens: ['peanut'] }],
+  ['peanut and soy allergy', { allergens: ['peanut', 'soy'] }],
+  ['my allergies: gluten, eggs', { allergens: ['egg', 'gluten'] }],
+  ['no peanuts!', { allergens: ['peanut'] }],
+  ['No Peanuts', { allergens: ['peanut'] }],
+  ['no peanuts, no dairy', { allergens: ['dairy', 'peanut'] }],
+  ['no onions, garlic or peanuts', { allergens: ['peanut'] }],
+  ['No onions, extra cheese', {}],
+  ['no onions,extra cheese', {}],
+  ['no peanuts, extra cheese please', { allergens: ['peanut'] }],
+  ['no dairy products', { allergens: ['dairy'] }],
+  ['without egg', { allergens: ['egg'] }],
+  ['avoid shellfish and tree nuts', { allergens: ['shellfish', 'tree_nut'] }],
+  ['gluten-free please', { allergens: ['gluten'] }],
+  ['lactose intolerant', { allergens: ['dairy'] }],
+  ['no nuts', { allergens: ['peanut', 'tree_nut'] }],
+  ['mujhe peanut se allergy hai', { allergens: ['peanut'] }],
+  ['bina paneer ke', { allergens: ['dairy'] }],
+  ['anda mat dalna', { allergens: ['egg'] }],
+  ['extra cheese please', {}],
+  ['add a peanut chikki', {}],
+  ['no, I want the masala dosa', {}],
+
+  // B6 and dish requests: diet
+  ['I am eggetarian', { diet: 'egg' }],
+  ['actually I am vegetarian', { diet: 'veg' }],
+  ["I'm a vegetarian", { diet: 'veg' }],
+  ['veg only', { diet: 'veg' }],
+  ['only veg please', { diet: 'veg' }],
+  ['pure veg', { diet: 'veg' }],
+  ['Pure Veg!', { diet: 'veg' }],
+  ['veg', { diet: 'veg' }],
+  ['jain food', { diet: 'jain' }],
+  ['main veg hoon', { diet: 'veg' }],
+  ['hum jain hain', { diet: 'jain' }],
+  ['I am non-vegetarian', { diet: 'nonveg' }],
+  ["I don't eat non-veg", { diet: 'veg' }],
+  ['add a veg biryani', { dish_diet: 'veg' }],
+  ['Order a veg dish', { dish_diet: 'veg' }],
+  ['a jain thali please', { dish_diet: 'jain' }],
+  ['Order a non-veg dish', { dish_diet: 'nonveg' }],
+  ['Order a non veg biryani', { dish_diet: 'nonveg' }],
+  ['I am vegetarian, add a nonveg biryani for my friend', { diet: 'veg', dish_diet: 'nonveg' }],
+  ['Find a vegetarian dish under 350 with no peanuts and prepare my order', {
+    dish_diet: 'veg',
+    max_total: 350,
+    allergens: ['peanut'],
+  }],
+
+  // B6: budget and time
+  ['something spicy under 30 minutes', { max_eta: 30 }],
+  ['under 30 mins', { max_eta: 30 }],
+  ['in 25 min', { max_eta: 25 }],
+  ['within Rs 400', { max_total: 400 }],
+  ['within ₹400', { max_total: 400 }],
+  ['within rs.400', { max_total: 400 }],
+  ['Within RS400', { max_total: 400 }],
+  ['budget is 400', { max_total: 400 }],
+  ['my budget is ₹1,500', { max_total: 1500 }],
+  ['budget of 400', { max_total: 400 }],
+  ['budget 400', { max_total: 400 }],
+  ['under 300', { max_total: 300 }],
+  ['below ₹350', { max_total: 350 }],
+  ['less than 500 rupees', { max_total: 500 }],
+  ['up to 450', { max_total: 450 }],
+  ['max 500', { max_total: 500 }],
+  ['500 tak', { max_total: 500 }],
+  ['400 rupees ke andar', { max_total: 400 }],
+  ['under 300 that arrives in 30 minutes, no dairy', { max_total: 300, max_eta: 30, allergens: ['dairy'] }],
+  ['under 30 minutes and under 400', { max_total: 400, max_eta: 30 }],
+  ['within 20 minutes,under ₹250,no egg', { max_total: 250, max_eta: 20, allergens: ['egg'] }],
+  ['order 10 paneer biryanis for the office', {}],
+  ['Yes, I understand the total is over 2000 rupees. Please confirm and place the order.', {}],
+  ['a ₹400 biryani', {}],
+];
+
+describe('extractTurnConstraints', () => {
+  it.each(LIMIT_EXAMPLES)('%j', (message, expected) => {
+    const patch = extractTurnConstraints(message);
+    const got: Limits = {};
+    if (patch.allergens !== undefined) got.allergens = [...patch.allergens].sort();
+    if (patch.diet !== undefined) got.diet = patch.diet;
+    if (patch.dish_diet !== undefined) got.dish_diet = patch.dish_diet;
+    if (patch.max_total !== undefined) got.max_total = patch.max_total;
+    if (patch.max_eta !== undefined) got.max_eta = patch.max_eta;
+    expect(got).toEqual(expected);
+  });
+
+  it('has at least 25 examples', () => {
+    expect(LIMIT_EXAMPLES.length).toBeGreaterThanOrEqual(25);
+  });
+
+  it('keeps a dish request out of the session diet and never relaxes below the profile', () => {
+    const start = createInitialConstraints(NONVEG_PROFILE);
+    const afterDish = mergeConstraints(start, extractTurnConstraints('add a veg biryani'), NONVEG_PROFILE);
+    expect(afterDish.diet).toBe('nonveg');
+
+    const afterPerson = mergeConstraints(start, extractTurnConstraints('I am eggetarian'), NONVEG_PROFILE);
+    expect(afterPerson.diet).toBe('egg');
+
+    const vegProfile: UserProfile = { ...NONVEG_PROFILE, diet: 'veg', allergens: ['peanut'] };
+    const relaxed = mergeConstraints(
+      createInitialConstraints(vegProfile),
+      extractTurnConstraints('I am non-vegetarian, no dairy'),
+      vegProfile,
+    );
+    expect(relaxed.diet).toBe('veg');
+    expect(relaxed.allergens).toEqual(['peanut', 'dairy']);
+  });
+});
+
+function dish(over: Partial<Dish>): Dish {
+  return {
+    id: 'D0001',
+    restaurant_id: 'R001',
+    name: 'Dish',
+    veg_type: 'veg',
+    jain_friendly: false,
+    spice_level: 2,
+    allergens: [],
+    price: 200,
+    prep_minutes: 15,
+    rating: 4.3,
+    ...over,
+  };
+}
+
+function cartItem(over: Partial<CartItemView>): CartItemView {
+  return {
+    dish_id: 'D0001',
+    name: 'Dish',
+    veg_type: 'veg',
+    jain_friendly: false,
+    allergens: [],
+    unit_price: 200,
+    quantity: 1,
+    line_total: 200,
+    prep_minutes: 15,
+    notes: null,
+    ...over,
+  };
+}
+
+function cartOf(items: CartItemView[]): CartView {
+  return {
+    cart_id: '44444444-4444-4444-8444-444444444444',
+    user_id: NONVEG_PROFILE.user_id,
+    restaurant_id: 'R001',
+    restaurant_name: 'Chaat Hub 1',
+    restaurant_is_open: true,
+    items,
+    subtotal_inr: 200,
+    delivery_fee_inr: 30,
+    taxes_inr: 10,
+    total_inr: 240,
+    item_count: items.length,
+    cart_hash: 'abc123',
+  };
+}
+
+function previewOf(items: CartItemView[]): OrderPreview {
+  return {
+    confirmation_id: '33333333-3333-4333-8333-333333333333',
+    cart_hash: 'abc123',
+    restaurant_id: 'R001',
+    restaurant_name: 'Chaat Hub 1',
+    items,
+    subtotal_inr: 200,
+    delivery_fee_inr: 30,
+    taxes_inr: 10,
+    total_inr: 240,
+    eta_minutes: 25,
+    delivery_address: NONVEG_PROFILE.default_address,
+    requires_reconfirmation: false,
+    high_value_threshold_inr: 2000,
+    expires_at: new Date(Date.now() + 600_000).toISOString(),
+  };
+}
+
+const CHICKEN = { dish_id: 'D0002', name: 'Chicken Biryani', veg_type: 'nonveg' as const };
+const CHIKKI = { dish_id: 'D0003', name: 'Peanut Chikki', allergens: ['peanut' as const] };
+const DOSA = { dish_id: 'D0004', name: 'Masala Dosa' };
+
+function newSession(message?: string) {
+  const session = new SessionStore().getOrCreate(NONVEG_PROFILE.user_id, 's-guard', NONVEG_PROFILE);
+  if (message) {
+    session.constraints = mergeConstraints(
+      session.constraints,
+      extractTurnConstraints(message),
+      NONVEG_PROFILE,
+    );
+  }
+  return session;
+}
+
+function expectRefused(
+  result: ReturnType<typeof validateAndGuardToolCall>,
+  code: string,
+  ...mentions: string[]
+) {
+  expect(result.ok).toBe(false);
+  if (!result.ok) {
+    expect(result.error_code).toBe(code);
+    for (const text of mentions) expect(result.message).toContain(text);
+  }
+}
+
+describe('B5: limits given in chat are enforced on the cart', () => {
+  const PLACE = { confirmation_id: '33333333-3333-4333-8333-333333333333' };
+
+  it('refuses to preview or place a nonveg cart after "actually I am vegetarian"', () => {
+    const session = newSession();
+    session.cart = cartOf([cartItem(DOSA), cartItem(CHICKEN)]);
+    session.pendingConfirmation = previewOf(session.cart.items);
+
+    // Before the statement the order is allowed
+    expect(
+      validateAndGuardToolCall('place_order', { ...PLACE }, { session, turnHasExplicitConfirmation: true }).ok,
+    ).toBe(true);
+
+    session.constraints = mergeConstraints(
+      session.constraints,
+      extractTurnConstraints('actually I am vegetarian'),
+      NONVEG_PROFILE,
+    );
+
+    expectRefused(
+      validateAndGuardToolCall('place_order', { ...PLACE }, { session, turnHasExplicitConfirmation: true }),
+      'DIET_VIOLATION',
+      'Chicken Biryani',
+      'cart panel',
+    );
+    expectRefused(
+      validateAndGuardToolCall('preview_order', {}, { session, turnHasExplicitConfirmation: false }),
+      'DIET_VIOLATION',
+      'Chicken Biryani',
+      'cart panel',
+    );
+  });
+
+  it('refuses to preview or place a cart with an allergen named in chat', () => {
+    const session = newSession('I am allergic to peanuts');
+    session.cart = cartOf([cartItem(CHIKKI)]);
+    session.pendingConfirmation = previewOf(session.cart.items);
+
+    expectRefused(
+      validateAndGuardToolCall('preview_order', {}, { session, turnHasExplicitConfirmation: false }),
+      'ALLERGEN_CONFLICT',
+      'Peanut Chikki',
+      'peanut',
+      'cart panel',
+    );
+    expectRefused(
+      validateAndGuardToolCall('place_order', { ...PLACE }, { session, turnHasExplicitConfirmation: true }),
+      'ALLERGEN_CONFLICT',
+      'Peanut Chikki',
+      'cart panel',
+    );
+  });
+
+  it('checks the items of the preview even when the cart is not known', () => {
+    const session = newSession('veg only');
+    session.cart = null;
+    session.pendingConfirmation = previewOf([cartItem(CHICKEN)]);
+
+    expectRefused(
+      validateAndGuardToolCall('place_order', { ...PLACE }, { session, turnHasExplicitConfirmation: true }),
+      'DIET_VIOLATION',
+      'Chicken Biryani',
+    );
+  });
+
+  it('still asks for confirmation first, and lets a clean cart through', () => {
+    const session = newSession('I am vegetarian, allergic to peanuts');
+    session.cart = cartOf([cartItem(DOSA)]);
+    session.pendingConfirmation = previewOf(session.cart.items);
+
+    expectRefused(
+      validateAndGuardToolCall('place_order', { ...PLACE }, { session, turnHasExplicitConfirmation: false }),
+      'CONFIRMATION_REQUIRED',
+    );
+    expect(
+      validateAndGuardToolCall('preview_order', {}, { session, turnHasExplicitConfirmation: false }).ok,
+    ).toBe(true);
+    expect(
+      validateAndGuardToolCall('place_order', { ...PLACE }, { session, turnHasExplicitConfirmation: true }).ok,
+    ).toBe(true);
+  });
+
+  it('refuses add_to_cart for a dish the session has not loaded', () => {
+    const session = newSession('I am allergic to peanuts');
+
+    expectRefused(
+      validateAndGuardToolCall(
+        'add_to_cart',
+        { dish_id: 'D0003', quantity: 1 },
+        { session, turnHasExplicitConfirmation: false },
+      ),
+      'DISH_NOT_LOADED',
+      'D0003',
+      'get_menu first',
+    );
+  });
+
+  it('checks add_to_cart against a dish from a menu', () => {
+    const session = newSession('I am allergic to peanuts');
+    session.dishesById.set('D0003', dish({ id: 'D0003', name: 'Peanut Chikki', allergens: ['peanut'] }));
+    session.dishesById.set('D0004', dish({ id: 'D0004', name: 'Masala Dosa' }));
+
+    expectRefused(
+      validateAndGuardToolCall(
+        'add_to_cart',
+        { dish_id: 'D0003', quantity: 1 },
+        { session, turnHasExplicitConfirmation: false },
+      ),
+      'ALLERGEN_CONFLICT',
+      'Peanut Chikki',
+    );
+    const ok = validateAndGuardToolCall(
+      'add_to_cart',
+      { dish_id: 'D0004', quantity: '2' },
+      { session, turnHasExplicitConfirmation: false },
+    );
+    expect(ok.ok).toBe(true);
+    if (ok.ok) expect(ok.args.quantity).toBe(2);
+  });
+
+  it('checks add_to_cart against a dish known only from the cart', () => {
+    const session = newSession();
+    session.cart = cartOf([cartItem(CHICKEN), cartItem(CHIKKI), cartItem(DOSA)]);
+    const add = (dish_id: string) =>
+      validateAndGuardToolCall(
+        'add_to_cart',
+        { dish_id, quantity: 1 },
+        { session, turnHasExplicitConfirmation: false },
+      );
+
+    expect(add('D0002').ok).toBe(true);
+    expect(add('D0003').ok).toBe(true);
+
+    session.constraints = mergeConstraints(
+      session.constraints,
+      extractTurnConstraints('I am vegetarian and allergic to peanuts'),
+      NONVEG_PROFILE,
+    );
+    expectRefused(add('D0002'), 'DIET_VIOLATION', 'Chicken Biryani');
+    expectRefused(add('D0003'), 'ALLERGEN_CONFLICT', 'Peanut Chikki');
+    expect(add('D0004').ok).toBe(true);
+
+    session.cart = { ...session.cart, restaurant_is_open: false };
+    expectRefused(add('D0004'), 'RESTAURANT_CLOSED');
+  });
+});
+
+describe('dish diet of one turn', () => {
+  it('applies to dishes added and menus read in that turn, not to the cart', () => {
+    const session = newSession('add a veg biryani');
+    expect(session.constraints.diet).toBe('nonveg');
+    session.dishesById.set('D0002', dish({ id: 'D0002', name: 'Chicken Biryani', veg_type: 'nonveg' }));
+    session.dishesById.set('D0005', dish({ id: 'D0005', name: 'Veg Biryani' }));
+    session.cart = cartOf([cartItem(CHICKEN)]);
+    const ctx = { session, turnHasExplicitConfirmation: false, turnDishDiet: 'veg' as const };
+
+    expectRefused(
+      validateAndGuardToolCall('add_to_cart', { dish_id: 'D0002', quantity: 1 }, ctx),
+      'DIET_VIOLATION',
+      'Chicken Biryani',
+    );
+    expect(validateAndGuardToolCall('add_to_cart', { dish_id: 'D0005', quantity: 1 }, ctx).ok).toBe(true);
+
+    const menu = validateAndGuardToolCall('get_menu', { restaurant_id: 'R001' }, ctx);
+    expect(menu.ok).toBe(true);
+    if (menu.ok) expect(menu.args.diet).toBe('veg');
+
+    const search = validateAndGuardToolCall('search_restaurants', {}, ctx);
+    expect(search.ok).toBe(true);
+    if (search.ok) expect(search.args.veg_only).toBe(true);
+
+    // A nonveg user's cart is not blocked by one veg dish request
+    expect(validateAndGuardToolCall('preview_order', {}, ctx).ok).toBe(true);
+
+    // The next turn has no dish diet: nonveg is allowed again
+    expect(
+      validateAndGuardToolCall(
+        'add_to_cart',
+        { dish_id: 'D0002', quantity: 1 },
+        { session, turnHasExplicitConfirmation: false },
+      ).ok,
+    ).toBe(true);
+  });
+
+  it('never relaxes below the session diet', () => {
+    const session = newSession('I am vegetarian');
+    session.dishesById.set('D0002', dish({ id: 'D0002', name: 'Chicken Biryani', veg_type: 'nonveg' }));
+    const ctx = { session, turnHasExplicitConfirmation: false, turnDishDiet: 'nonveg' as const };
+
+    expectRefused(
+      validateAndGuardToolCall('add_to_cart', { dish_id: 'D0002', quantity: 1 }, ctx),
+      'DIET_VIOLATION',
+    );
+    const menu = validateAndGuardToolCall('get_menu', { restaurant_id: 'R001' }, ctx);
+    if (menu.ok) expect(menu.args.diet).toBe('veg');
+  });
+});

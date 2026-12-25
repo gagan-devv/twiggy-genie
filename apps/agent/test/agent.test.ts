@@ -90,9 +90,10 @@ describe('constraints & multi-turn preservation', () => {
   });
 
   it('matches standalone "veg" without misclassifying "non-veg"', () => {
-    expect(extractTurnConstraints('Order a veg dish in Bengaluru under ₹400').diet).toBe('veg');
-    expect(extractTurnConstraints('Order a non-veg dish in Bengaluru').diet).toBe('nonveg');
-    expect(extractTurnConstraints('Order a non veg biryani').diet).toBe('nonveg');
+    // A diet in a dish request is the diet of that turn's dishes, not of the session
+    expect(extractTurnConstraints('Order a veg dish in Bengaluru under ₹400').dish_diet).toBe('veg');
+    expect(extractTurnConstraints('Order a non-veg dish in Bengaluru').dish_diet).toBe('nonveg');
+    expect(extractTurnConstraints('Order a non veg biryani').dish_diet).toBe('nonveg');
 
     // Profile veg floor still prevents relaxing to nonveg
     const merged = mergeConstraints(
@@ -143,6 +144,8 @@ describe('validateAndGuardToolCall', () => {
     session.restaurantsById.set(closedRest.id, closedRest);
     session.dishesById.set(peanutDish.id, peanutDish);
     session.dishesById.set(closedDish.id, closedDish);
+    // add_to_cart is refused for a dish the session has not loaded, so load this one
+    session.dishesById.set('D0999', { ...closedDish, id: 'D0999', restaurant_id: 'R001' });
 
     // Coerces string quantity
     const coerced = validateAndGuardToolCall(
