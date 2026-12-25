@@ -32,9 +32,11 @@ interface OrderPanel {
   shown: Order | null;
   /** The latest copy of every order seen since sign-in, so that an old copy is recognised. */
   seen: Record<string, Order>;
+  /** The last order that ended while it was shown, unless the order list itself said so. */
+  endedId: string | null;
 }
 
-const NO_ORDERS: OrderPanel = { shown: null, seen: {} };
+const NO_ORDERS: OrderPanel = { shown: null, seen: {}, endedId: null };
 
 /**
  * The later of two copies of one order. Any answer can be an old copy, so a status never goes
@@ -56,19 +58,25 @@ function latestOrder(shown: Order | null, next: Order): Order {
   return Date.parse(next.created_at) < Date.parse(shown.created_at) ? shown : next;
 }
 
-function withOrder({ shown, seen }: OrderPanel, copy: Order): OrderPanel {
+function withOrder({ shown, seen, endedId }: OrderPanel, copy: Order): OrderPanel {
   const next = laterCopy(seen[copy.id], copy);
-  return { shown: latestOrder(shown, next), seen: { ...seen, [next.id]: next } };
+  const ended = shown?.id === next.id && isRunning(shown) && !isRunning(next);
+  return {
+    shown: latestOrder(shown, next),
+    seen: { ...seen, [next.id]: next },
+    endedId: ended ? next.id : endedId,
+  };
 }
 
 /** Takes over an order list, newest first. Finished orders in it only update what is known. */
-function withOrderList({ shown, seen }: OrderPanel, list: Order[]): OrderPanel {
+function withOrderList({ shown, seen, endedId }: OrderPanel, list: Order[]): OrderPanel {
   const orders = list.map((copy) => laterCopy(seen[copy.id], copy));
   const current = orders.find((o) => o.id === shown?.id) ?? shown;
   const running = orders.find(isRunning);
   return {
     shown: running ? latestOrder(current, running) : current,
     seen: { ...seen, ...Object.fromEntries(orders.map((o) => [o.id, o])) },
+    endedId,
   };
 }
 
@@ -122,6 +130,11 @@ export function App() {
         setPendingConfirmation((prev) => (prev && prev.cart_hash !== next.cart_hash ? null : prev));
       })
       .catch(() => undefined);
+    loadOrders(authToken);
+  }
+
+  function loadOrders(authToken: string) {
+    const epoch = epochRef.current;
     apiClient
       .listOrders(authToken)
       .then(({ orders }) => {
@@ -152,6 +165,12 @@ export function App() {
       document.removeEventListener('visibilitychange', read);
     };
   }, [token, runningOrderId]);
+
+  // When the shown order ends, another one may still be running.
+  const { endedId } = orderPanel;
+  useEffect(() => {
+    if (token && endedId) loadOrders(token);
+  }, [token, endedId]);
 
   function handleAuthenticated(auth: AuthResponse) {
     epochRef.current += 1;

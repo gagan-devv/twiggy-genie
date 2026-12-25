@@ -105,11 +105,16 @@ export function ChatPanel({
       setVoiceError('Microphone recording is not supported in this browser.');
       return;
     }
+    const epoch = voiceEpochRef.current;
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      // The browser may ask the user first, and the chat can end meanwhile.
+      if (voiceEpochRef.current !== epoch) {
+        stream.getTracks().forEach((t) => t.stop());
+        return;
+      }
       const mimeType = pickRecordingType();
       const recorder = new MediaRecorder(stream, mimeType ? { mimeType } : undefined);
-      const epoch = voiceEpochRef.current;
       chunksRef.current = [];
       startedAtRef.current = Date.now();
       recorderRef.current = recorder;
@@ -157,6 +162,7 @@ export function ChatPanel({
         }
       }, 25_000);
     } catch {
+      if (voiceEpochRef.current !== epoch) return;
       setVoiceError('Microphone permission denied or unavailable.');
       setRecording(false);
     }
