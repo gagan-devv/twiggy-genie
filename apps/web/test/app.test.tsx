@@ -1073,6 +1073,55 @@ describe('New Chat during voice input (m7)', () => {
     expect(stopTrack).toHaveBeenCalledTimes(1);
     expect(countCalls('POST /api/voice/transcribe')).toBe(0);
   });
+
+  describe('while the browser asks for the microphone (U5)', () => {
+    let allow!: () => void;
+    let deny!: () => void;
+    const start = vi.spyOn(FakeRecorder.prototype, 'start');
+
+    beforeEach(() => {
+      start.mockClear();
+      navigator.mediaDevices.getUserMedia = () =>
+        new Promise((resolve, reject) => {
+          allow = () => resolve({ getTracks: () => [{ stop: stopTrack }] } as unknown as MediaStream);
+          deny = () => reject(new Error('denied'));
+        });
+    });
+
+    it.each(['New Chat', 'Sign Out'])('records nothing when allowed after %s', async (name) => {
+      render(<App />);
+      await signIn();
+      await click('Start voice input');
+      await click(name);
+      allow();
+      await settle();
+      expect(stopTrack).toHaveBeenCalledTimes(1);
+      expect(start).not.toHaveBeenCalled();
+      expect(screen.queryByRole('button', { name: 'Stop recording' })).not.toBeInTheDocument();
+      expect(countCalls('POST /api/voice/transcribe')).toBe(0);
+    });
+
+    it('shows no error in the new chat when denied after New Chat', async () => {
+      render(<App />);
+      await signIn();
+      await click('Start voice input');
+      await click('New Chat');
+      deny();
+      await settle();
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    });
+
+    it('records when allowed in the same chat', async () => {
+      render(<App />);
+      await signIn();
+      await click('Start voice input');
+      allow();
+      await settle();
+      expect(start).toHaveBeenCalledTimes(1);
+      expect(stopTrack).not.toHaveBeenCalled();
+      expect(screen.getByRole('button', { name: 'Stop recording' })).toBeInTheDocument();
+    });
+  });
 });
 
 describe('message list', () => {
