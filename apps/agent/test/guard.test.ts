@@ -626,6 +626,18 @@ const LIMIT_EXAMPLES: Array<[string, Limits]> = [
   ["I don't eat onion skip the cheese", { allergens: ['dairy'] }],
   ["don't forget to skip the cheese", { allergens: ['dairy'] }],
   ["don't add onion and skip the cheese", { allergens: ['dairy'] }],
+  // What goes on with the list after "and" and "or"
+  ["can't have gluten and my wife can't have eggs", { allergens: ['egg', 'gluten'] }],
+  ["don't give my son eggs and my daughter any milk", { allergens: ['dairy', 'egg'] }],
+  ["can't have onion and drink any milk", { allergens: ['dairy'] }],
+  ["don't put onion or add cheese", { allergens: ['dairy'] }],
+  ['skip the onion and I want the cheese removed', { allergens: ['dairy'] }],
+  ['skip the onion, paneer', { allergens: ['dairy'] }],
+  ["can't eat even just cheese", { allergens: ['dairy'] }],
+  ["don't give me anything that only has egg", { allergens: ['egg'] }],
+  ['without any tax and peanuts', { allergens: ['peanut'] }],
+  ['no extra charges or peanuts', { allergens: ['peanut'] }],
+  ['no delivery fee and tax and peanuts', { allergens: ['peanut'] }],
   ["don't ever add cheese", { allergens: ['dairy'] }],
   ['never ever give me egg', { allergens: ['egg'] }],
   ['do not under any circumstances add cheese', { allergens: ['dairy'] }],
@@ -988,6 +1000,12 @@ const ORDINARY_ORDERS = [
   "I don't want to miss the cheese cake",
   'there are no good paneer places here?',
   'skip the cutlery and two paneer pizzas',
+  "I don't want anything else just the paneer tikka",
+  "I can't think of anything but paneer tikka",
+  'skip the onion just paneer tikka',
+  'skip the onion or can I get the paneer tikka',
+  "skip the onion and garlic and we'll have the paneer tikka",
+  "no delivery charge and we'll have the paneer tikka",
   'no delivery charge on paneer pizza?',
 ];
 
@@ -1030,6 +1048,49 @@ describe('extractTurnConstraints', () => {
       for (const [food, allergen] of foods) {
         for (const tail of ['', ' please', ' on my burger', ' to the curry']) {
           const message = `${avoid(phrase, before + food)}${tail}`;
+          if (!extractTurnConstraints(message).allergens?.includes(allergen)) missed.push(message);
+        }
+      }
+    }
+    expect(missed).toEqual([]);
+  });
+
+  // After "and" only what has the form of an item goes on with the list; anything else is a new sentence
+  const NEW_SENTENCES = [
+    "we'll have the X", "I'll take the X", "I'm having the X", "I'd like the X", 'I think the X is for me', 'my wife wants the X', 'could I get X', 'may I have the X', 'is the X available',
+    'do you have X', 'what about the X', 'how much is the X', 'let me have the X', "let's go with the X", 'pass me the X', 'make the X spicy', 'sprinkle cheese on top', 'grate extra cheese on my X',
+    'swap it for X', 'throw in a X', 'surprise me with a X', 'please add the X', 'just the X', 'then the X', 'now add the X', 'also get me a X', 'instead give me X', 'two X please',
+    'X is my favourite', 'the X is for me', 'X sounds good', 'the X would be great', 'extra cheese on the pizza', 'the X from Punjabi Dhaba', 'my usual X please', 'another X please',
+    "don't forget the X", "I can't wait for the X", "there's a X in my cart", 'mujhe X chahiye', 'mujhe ek X bhej do', 'mere liye X', 'X bhej do', 'X chahiye', 'X bhi laga do', 'bas X de do', 'main X lunga', 'kya X milega',
+  ];
+  const ITEMS = [
+    'X', 'the X', 'any X', 'X please', 'X too', 'X either', 'X at all', 'X on it', 'X in it', 'any kind of X', 'a lot of X', 'goat X', 'amul X', 'low fat X', 'freshly chopped X', 'also the X', 'all the X',
+    'extra X', 'X on my burger', 'X and garlic', 'garlic and X', 'anything with X', 'a curry with X', 'X products', 'X slices', 'X these days', 'X because it makes me sick', 'remove the X', 'I hate X',
+    'have the X taken out', 'X is not good for me', 'never any X',
+  ];
+  const REFUSED = ['skip', "don't add", "can't eat", "I can't have", "don't give me", 'leave out'];
+
+  it.each(REFUSED)('%j a harmless thing "and" a new sentence blocks nothing', (phrase) => {
+    const blocked: string[] = [];
+    for (const thing of ['the onion', 'cutlery', 'any sauce', 'raw onion']) {
+      for (const sentence of NEW_SENTENCES) {
+        for (const dish of ['paneer tikka', 'butter naan', 'egg roll', 'cheese pizza', 'butter chicken']) {
+          for (const said of [sentence, sentence.replace(/'/g, '')]) {
+            const message = `${phrase} ${thing} and ${said.replace('X', dish)}`;
+            if (extractTurnConstraints(message).allergens) blocked.push(message);
+          }
+        }
+      }
+    }
+    expect(blocked).toEqual([]);
+  });
+
+  it.each(REFUSED)('%j a harmless thing "and" an item blocks the item', (phrase) => {
+    const missed: string[] = [];
+    for (const thing of ['the onion', 'cutlery', 'any sauce', 'raw onion']) {
+      for (const item of ITEMS) {
+        for (const [food, allergen] of [['peanuts', 'peanut'], ['cheese', 'dairy'], ['eggs', 'egg'], ['prawns', 'shellfish']] as const) {
+          const message = `${phrase} ${thing} and ${item.replace('X', food)}`;
           if (!extractTurnConstraints(message).allergens?.includes(allergen)) missed.push(message);
         }
       }
