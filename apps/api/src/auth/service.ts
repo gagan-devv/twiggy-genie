@@ -29,27 +29,46 @@ const CITY_NAMES: Record<City, string[]> = {
   Pune: ['pune'],
 };
 
+// What may stand between a city name and the end of its part: a state, "India", a PIN, punctuation.
+const AFTER_CITY =
+  '(?:[^\\p{L}]|\\b(?:karnataka|maharashtra|telangana|andhra pradesh|tamil ?nadu|india|pin ?code|pin)\\b)*$';
+
+const CITY_PATTERNS = (Object.keys(CITY_NAMES) as City[]).map((city) => {
+  const name = `\\b(?:${CITY_NAMES[city].join('|')})\\b${AFTER_CITY}`;
+  return {
+    city,
+    endsPart: new RegExp(name, 'iu'),
+    isWholePart: new RegExp(`^[^\\p{L}]*(?:(?:new|navi) )?${name}`, 'iu'),
+  };
+});
+
+// A part that starts like this names a landmark, not the place itself.
+const LANDMARK = /^[^\p{L}]*(?:near|nr|opposite|opp|behind|beside|next to)\b/iu;
+
 /**
- * The city an address is in: the last city name that ends its comma part, where a house or
- * PIN number may follow. A city name followed by more words is part of another name
- * ("Delhi Public School Road", "Hyderabad House") and is not counted.
+ * The city an address is in: the last city name that ends its comma part. A city name followed
+ * by other words is part of another name ("Delhi Public School Road", "Hyderabad House") and is
+ * not counted. Once the own city stands as a part of its own, only a later part that is nothing
+ * but another city overrules it.
  */
-function addressCity(address: string): City | undefined {
+function addressCity(address: string, ownCity: City): City | undefined {
   let found: City | undefined;
+  let ownCityIsPart = false;
   for (const part of address.split(/[,;\n]/)) {
-    for (const city of Object.keys(CITY_NAMES) as City[]) {
-      // The name, with no further word after it in this part
-      const endsPart = (name: string) =>
-        new RegExp(`\\b${name}\\b(?![^\\p{L}]*\\p{L})`, 'iu').test(part);
-      if (CITY_NAMES[city].some(endsPart)) found = city;
-    }
+    if (LANDMARK.test(part)) continue;
+    const match = CITY_PATTERNS.find(({ endsPart }) => endsPart.test(part));
+    if (!match) continue;
+    const isWholePart = match.isWholePart.test(part);
+    if (match.city === ownCity) ownCityIsPart ||= isWholePart;
+    else if (ownCityIsPart && !isWholePart) continue;
+    found = match.city;
   }
   return found;
 }
 
 /** Refuses an address that is in another supported city. When the address names no city, it is accepted. */
 function assertAddressInCity(address: string, city: City): void {
-  const other = addressCity(address);
+  const other = addressCity(address, city);
   if (other && other !== city) {
     throw new AppError(
       ERROR_CODES.VALIDATION_ERROR,

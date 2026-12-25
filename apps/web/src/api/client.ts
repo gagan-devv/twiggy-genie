@@ -46,11 +46,26 @@ export interface AgentChatResponse {
   latency_ms: number;
 }
 
+/** An error answer of the server, with its text. */
+export class ApiError extends Error {
+  constructor(
+    message: string,
+    /** The chat session to go on with, when a failed chat request names one. */
+    readonly sessionId?: string,
+  ) {
+    super(message);
+    this.name = 'ApiError';
+  }
+}
+
 async function requestJson<T>(url: string, init: RequestInit): Promise<T> {
   const res = await fetch(url, init);
-  const body = (await res.json().catch(() => ({}))) as { error?: { message?: string } } & T;
+  const body = (await res.json().catch(() => ({}))) as {
+    error?: { message?: string };
+    session_id?: string;
+  } & T;
   if (!res.ok) {
-    throw new Error(body.error?.message ?? `Request failed (${res.status})`);
+    throw new ApiError(body.error?.message ?? `Request failed (${res.status})`, body.session_id);
   }
   return body;
 }

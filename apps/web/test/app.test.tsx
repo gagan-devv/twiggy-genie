@@ -410,16 +410,66 @@ describe('an order never goes back (R3)', () => {
     expect(shown()).toEqual({ status: 'PREPARING', id: CURRENT });
   });
 
-  it('does not replace a newer order by an older running one from the order list', async () => {
+  async function loadList(...orders: Order[]) {
+    route('GET /api/orders', { body: { orders } });
+    fireEvent.click(screen.getByText('New Chat'));
+    await settle();
+  }
+  const OLD = `Order #${OLD_ID.slice(0, 8)}`;
+
+  it.each<OrderStatus>(['CANCELLED', 'DELIVERED'])(
+    'replaces a newer %s order by an older running one from the order list (S3)',
+    async (ended) => {
+      render(<App />);
+      await signIn();
+      await reply(orderOf(ended));
+      await loadList(orderOf(ended), orderOf('PREPARING', OLD_ID, EARLIER));
+      expect(shown()).toEqual({ status: 'PREPARING', id: OLD });
+    },
+  );
+
+  it('shows an older running order when the list says that the shown one has ended (S3)', async () => {
     render(<App />);
     await signIn();
     await reply(orderOf('PLACED'));
-    route('GET /api/orders', {
-      body: { orders: [orderOf('CANCELLED'), orderOf('PREPARING', OLD_ID, EARLIER)] },
-    });
-    fireEvent.click(screen.getByText('New Chat'));
-    await settle();
-    expect(shown()).toEqual({ status: 'CANCELLED', id: CURRENT });
+    await loadList(orderOf('CANCELLED'), orderOf('PREPARING', OLD_ID, EARLIER));
+    expect(shown()).toEqual({ status: 'PREPARING', id: OLD });
+  });
+
+  it('replaces a newer finished order by an older running one from a chat reply (S3)', async () => {
+    render(<App />);
+    await signIn();
+    await reply(orderOf('DELIVERED'));
+    await reply(orderOf('PREPARING', OLD_ID, EARLIER));
+    expect(shown()).toEqual({ status: 'PREPARING', id: OLD });
+  });
+
+  it('does not replace a running order by a newer finished one from a chat reply (S3)', async () => {
+    route('GET /api/orders', { body: { orders: [orderOf('PREPARING', OLD_ID, EARLIER)] } });
+    render(<App />);
+    await signIn();
+    await reply(orderOf('CANCELLED'));
+    expect(shown()).toEqual({ status: 'PREPARING', id: OLD });
+  });
+
+  it('does not bring a finished order back by an old copy after the panel has moved on (S3)', async () => {
+    render(<App />);
+    await signIn();
+    await reply(orderOf('CANCELLED'));
+    await loadList(orderOf('CANCELLED'), orderOf('PREPARING', OLD_ID, EARLIER));
+    await reply(orderOf('PLACED'));
+    expect(shown()).toEqual({ status: 'PREPARING', id: OLD });
+    await loadList(orderOf('PLACED'), orderOf('PREPARING', OLD_ID, EARLIER));
+    expect(shown()).toEqual({ status: 'PREPARING', id: OLD });
+  });
+
+  it('keeps an order that ends in the panel, also when a newer one had ended before', async () => {
+    render(<App />);
+    await signIn();
+    await reply(orderOf('CANCELLED'));
+    await reply(orderOf('PREPARING', OLD_ID, EARLIER));
+    await reply(orderOf('DELIVERED', OLD_ID, EARLIER));
+    expect(shown()).toEqual({ status: 'DELIVERED', id: OLD });
   });
 
   it('keeps the status against an older copy in the order list', async () => {
@@ -464,6 +514,46 @@ describe('quick prompts (R6)', () => {
 
     expect(screen.getByLabelText('Chat message')).toHaveValue('no onions');
     expect(screen.getByRole('button', { name: PROMPT })).toBeEnabled();
+  });
+});
+
+describe('session of a failed message (S4)', () => {
+  const SESSION = '88888888-8888-4888-8888-888888888888';
+
+  async function failFirst(body: object) {
+    render(<App />);
+    await signIn();
+    route('POST /agent/chat', {
+      status: 503,
+      body: { error: { code: 'MODEL_UNAVAILABLE', message: 'Not available right now.' }, ...body },
+    });
+    await say('I am allergic to dairy');
+    expect(screen.getByRole('alert')).toHaveTextContent('Not available right now.');
+    route('POST /agent/chat', { body: chatReply('Hello.', {}) });
+  }
+
+  const sent = () => calls.filter((c) => c.key === 'POST /agent/chat').map((c) => c.body);
+
+  it('goes on with the session id of the error body', async () => {
+    await failFirst({ session_id: SESSION });
+    await say('hi');
+    expect(sent()[1]).toEqual({ session_id: SESSION, message: 'hi' });
+  });
+
+  it('sends no session id when the error body has none', async () => {
+    await failFirst({});
+    await say('hi');
+    expect(sent()[1]).toEqual({ message: 'hi' });
+  });
+
+  it('starts fresh after New Chat, and resets the kept session', async () => {
+    await failFirst({ session_id: SESSION });
+    route('POST /agent/reset', { body: { ok: true } });
+    fireEvent.click(screen.getByText('New Chat'));
+    await settle();
+    expect(calls.find((c) => c.key === 'POST /agent/reset')?.body).toEqual({ session_id: SESSION });
+    await say('hi');
+    expect(sent()[1]).toEqual({ message: 'hi' });
   });
 });
 
@@ -822,6 +912,113 @@ describe('voice recording type (B1)', () => {
       ['recording.mp4', 'audio/mp4'],
       ['recording.webm', 'audio/webm'],
     ]);
+  });
+});
+
+describe('New Chat during voice input (m7)', () => {
+  const stopTrack = vi.fn();
+
+  class FakeRecorder {
+    static isTypeSupported = () => true;
+    state = 'inactive';
+    mimeType = 'audio/webm';
+    ondataavailable: ((ev: { data: Blob }) => void) | null = null;
+    onstop: (() => void) | null = null;
+    start() {
+      this.state = 'recording';
+    }
+    stop() {
+      this.state = 'inactive';
+      this.ondataavailable?.({ data: new Blob(['x']) });
+      this.onstop?.();
+    }
+  }
+
+  beforeEach(() => {
+    stopTrack.mockClear();
+    vi.stubGlobal('MediaRecorder', FakeRecorder);
+    Object.defineProperty(navigator, 'mediaDevices', {
+      configurable: true,
+      value: { getUserMedia: async () => ({ getTracks: () => [{ stop: stopTrack }] }) },
+    });
+  });
+
+  afterEach(() => {
+    Reflect.deleteProperty(navigator, 'mediaDevices');
+  });
+
+  async function click(name: string) {
+    fireEvent.click(screen.getByRole('button', { name }));
+    await settle();
+  }
+
+  async function transcribe() {
+    const late = deferred();
+    route('POST /api/voice/transcribe', () => late.promise);
+    await click('Start voice input');
+    await click('Stop recording');
+    expect(countCalls('POST /api/voice/transcribe')).toBe(1);
+    return late;
+  }
+
+  it('puts the text in the input of the same chat', async () => {
+    render(<App />);
+    await signIn();
+    const late = await transcribe();
+    late.resolve({ body: { transcript: 'paneer biryani', language_code: 'en-IN' } });
+    await settle();
+    expect(screen.getByLabelText('Chat message')).toHaveValue('paneer biryani');
+  });
+
+  it('drops a text that arrives after New Chat, and voice input works again', async () => {
+    render(<App />);
+    await signIn();
+    const late = await transcribe();
+    await click('New Chat');
+    late.resolve({ body: { transcript: 'paneer biryani', language_code: 'en-IN' } });
+    await settle();
+    expect(screen.getByLabelText('Chat message')).toHaveValue('');
+
+    calls.length = 0;
+    const next = await transcribe();
+    next.resolve({ body: { transcript: 'masala dosa', language_code: 'en-IN' } });
+    await settle();
+    expect(screen.getByLabelText('Chat message')).toHaveValue('masala dosa');
+  });
+
+  it('drops a text that arrives while the reset is still running', async () => {
+    render(<App />);
+    await signIn();
+    route('POST /agent/chat', { body: chatReply('Hello.', {}) });
+    await say('hi');
+    const late = await transcribe();
+    const reset = deferred();
+    route('POST /agent/reset', () => reset.promise);
+    await click('New Chat');
+    late.resolve({ body: { transcript: 'paneer biryani', language_code: 'en-IN' } });
+    await settle();
+    reset.resolve({ body: { ok: true } });
+    await settle();
+    expect(screen.getByLabelText('Chat message')).toHaveValue('');
+  });
+
+  it('drops an error that arrives after New Chat', async () => {
+    render(<App />);
+    await signIn();
+    const late = await transcribe();
+    await click('New Chat');
+    late.resolve({ status: 502, body: { error: { code: 'X', message: 'Voice failed.' } } });
+    await settle();
+    expect(screen.queryByText('Voice failed.')).not.toBeInTheDocument();
+  });
+
+  it.each(['New Chat', 'Sign Out'])('%s stops a running recording and does not upload it', async (name) => {
+    render(<App />);
+    await signIn();
+    await click('Start voice input');
+    await click(name);
+    expect(stopTrack).toHaveBeenCalledTimes(1);
+    expect(countCalls('POST /api/voice/transcribe')).toBe(0);
   });
 });
 
