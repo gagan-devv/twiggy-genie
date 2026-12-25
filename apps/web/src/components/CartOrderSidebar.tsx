@@ -5,25 +5,30 @@ interface CartOrderSidebarProps {
   cart: CartView | null;
   pendingConfirmation: OrderPreview | null;
   order: Order | null;
-  sending: boolean;
+  /** A message or a cart change is on its way: every button waits for the answer. */
+  busy: boolean;
   onConfirmOrder: () => void;
   onCancelConfirmation: () => void;
+  onRemoveItem: (dishId: string) => void;
+  onEmptyCart: () => void;
 }
 
 export function CartOrderSidebar({
   cart,
   pendingConfirmation,
   order,
-  sending,
+  busy,
   onConfirmOrder,
   onCancelConfirmation,
+  onRemoveItem,
+  onEmptyCart,
 }: CartOrderSidebarProps) {
   return (
     <aside className="sidebar" aria-label="Cart and order summary">
       {pendingConfirmation && (
         <ConfirmationCard
           preview={pendingConfirmation}
-          disabled={sending}
+          disabled={busy}
           onConfirm={onConfirmOrder}
           onCancel={onCancelConfirmation}
         />
@@ -46,6 +51,15 @@ export function CartOrderSidebar({
                     {item.quantity}x {item.name}
                   </span>
                   <span>₹{item.line_total}</span>
+                  <button
+                    type="button"
+                    className="link-btn"
+                    disabled={busy}
+                    aria-label={`Remove ${item.name} from cart`}
+                    onClick={() => onRemoveItem(item.dish_id)}
+                  >
+                    Remove
+                  </button>
                 </li>
               ))}
             </ul>
@@ -53,6 +67,9 @@ export function CartOrderSidebar({
               <span>Total</span>
               <strong>₹{cart.total_inr}</strong>
             </div>
+            <button type="button" className="secondary-btn" disabled={busy} onClick={onEmptyCart}>
+              Empty cart
+            </button>
           </>
         )}
       </section>

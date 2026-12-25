@@ -4,6 +4,8 @@ import type { AgentConstraintState } from '../api/client';
 interface ProfileBannerProps {
   profile: UserProfile;
   constraints: AgentConstraintState | null;
+  /** A message or a cart change is on its way; a new chat has to wait for the answer. */
+  busy?: boolean;
   onResetChat: () => void;
   onLogout: () => void;
 }
@@ -11,6 +13,7 @@ interface ProfileBannerProps {
 export function ProfileBanner({
   profile,
   constraints,
+  busy = false,
   onResetChat,
   onLogout,
 }: ProfileBannerProps) {
@@ -42,7 +45,7 @@ export function ProfileBanner({
       </div>
 
       <div className="banner-actions">
-        <button type="button" className="secondary-btn" onClick={onResetChat}>
+        <button type="button" className="secondary-btn" disabled={busy} onClick={onResetChat}>
           New Chat
         </button>
         <button type="button" className="secondary-btn" onClick={onLogout}>

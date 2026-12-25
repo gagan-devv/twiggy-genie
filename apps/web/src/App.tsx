@@ -1,10 +1,20 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { AuthResponse, CartView, Order, OrderPreview, UserProfile } from '@twiggy/shared';
 import { apiClient, type AgentConstraintState } from './api/client';
 import { AuthGate } from './components/AuthGate';
 import { CartOrderSidebar } from './components/CartOrderSidebar';
 import { ChatPanel, type ChatMessageItem } from './components/ChatPanel';
 import { ProfileBanner } from './components/ProfileBanner';
+
+const ORDER_POLL_MS = 15_000;
+
+function isRunning(order: Order): boolean {
+  return order.status !== 'DELIVERED' && order.status !== 'CANCELLED';
+}
+
+function messageOf(err: unknown, fallback: string): string {
+  return err instanceof Error ? err.message : fallback;
+}
 
 export function App() {
   const [token, setToken] = useState<string | null>(null);
@@ -16,16 +26,87 @@ export function App() {
   const [pendingConfirmation, setPendingConfirmation] = useState<OrderPreview | null>(null);
   const [order, setOrder] = useState<Order | null>(null);
   const [sending, setSending] = useState(false);
+  const [cartBusy, setCartBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const busy = sending || cartBusy;
+
+  // Changes at sign-in and sign-out: an answer to a request of an earlier sign-in is dropped.
+  const epochRef = useRef(0);
+  // Count every cart and order that was shown. A background read is dropped when something
+  // newer was shown after it started; chat replies and cart changes are always shown.
+  const cartShownRef = useRef(0);
+  const orderShownRef = useRef(0);
+
+  function showCart(next: CartView | null) {
+    cartShownRef.current += 1;
+    setCart(next);
+  }
+
+  function showOrder(next: Order | null | ((prev: Order | null) => Order | null)) {
+    orderShownRef.current += 1;
+    setOrder(next);
+  }
+
+  /** Reads the saved cart and the latest order that is still running from the server. */
+  function loadCartAndOrder(authToken: string) {
+    const epoch = epochRef.current;
+    const cartShown = cartShownRef.current;
+    const orderShown = orderShownRef.current;
+    apiClient
+      .getCart(authToken)
+      .then((next) => {
+        if (epochRef.current !== epoch || cartShownRef.current !== cartShown) return;
+        showCart(next);
+        // A confirmation for another cart can no longer be placed.
+        setPendingConfirmation((prev) => (prev && prev.cart_hash !== next.cart_hash ? null : prev));
+      })
+      .catch(() => undefined);
+    apiClient
+      .listOrders(authToken)
+      .then(({ orders }) => {
+        if (epochRef.current !== epoch || orderShownRef.current !== orderShown) return;
+        showOrder(
+          (prev) => orders.find(isRunning) ?? orders.find((o) => o.id === prev?.id) ?? prev,
+        );
+      })
+      .catch(() => undefined);
+  }
+
+  const runningOrderId = order && isRunning(order) ? order.id : null;
+
+  useEffect(() => {
+    if (!token || !runningOrderId) return;
+    const epoch = epochRef.current;
+    const read = () => {
+      if (document.hidden) return;
+      const orderShown = orderShownRef.current;
+      apiClient
+        .getOrder(token, runningOrderId)
+        .then((next) => {
+          if (epochRef.current !== epoch || orderShownRef.current !== orderShown) return;
+          showOrder(next);
+        })
+        .catch(() => undefined);
+    };
+    const timer = window.setInterval(read, ORDER_POLL_MS);
+    document.addEventListener('visibilitychange', read);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', read);
+    };
+  }, [token, runningOrderId]);
 
   function handleAuthenticated(auth: AuthResponse) {
+    epochRef.current += 1;
     setToken(auth.token);
     setProfile(auth.profile);
     setError(null);
+    loadCartAndOrder(auth.token);
   }
 
-  async function handleSend(text: string) {
-    if (!token) return;
+  async function handleSend(text: string): Promise<boolean> {
+    if (!token || busy) return false;
+    const epoch = epochRef.current;
     setError(null);
     const userMsg: ChatMessageItem = {
       id: `u-${Date.now()}`,
@@ -40,11 +121,13 @@ export function App() {
         session_id: sessionId,
         message: text,
       });
+      if (epochRef.current !== epoch) return true;
       setSessionId(res.session_id);
       setConstraints(res.constraints);
-      setCart(res.state.cart);
+      showCart(res.state.cart);
       setPendingConfirmation(res.state.pending_confirmation);
-      setOrder(res.state.order);
+      // No order in the reply means this chat session has not seen one, not that there is none.
+      if (res.state.order) showOrder(res.state.order);
 
       const assistantMsg: ChatMessageItem = {
         id: `a-${Date.now()}`,
@@ -53,25 +136,60 @@ export function App() {
         tool_calls: res.tool_calls,
       };
       setMessages((prev) => [...prev, assistantMsg]);
+      // A tool call without an answer may still have been carried out: ask the server what is true.
+      if (res.tool_calls.some((call) => call.error_code === 'NO_RESPONSE')) loadCartAndOrder(token);
+      return true;
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to reach agent');
+      if (epochRef.current !== epoch) return true;
+      // The text goes back into the input, and the turn may have changed something before it failed.
+      setMessages((prev) => prev.filter((m) => m.id !== userMsg.id));
+      setError(messageOf(err, 'Failed to reach agent'));
+      loadCartAndOrder(token);
+      return false;
     } finally {
-      setSending(false);
+      if (epochRef.current === epoch) setSending(false);
+    }
+  }
+
+  async function changeCart(request: (authToken: string) => Promise<CartView>) {
+    if (!token || busy) return;
+    const epoch = epochRef.current;
+    setError(null);
+    setCartBusy(true);
+    try {
+      const next = await request(token);
+      if (epochRef.current !== epoch) return;
+      showCart(next);
+      setPendingConfirmation(null);
+    } catch (err) {
+      if (epochRef.current !== epoch) return;
+      setError(messageOf(err, 'Failed to change the cart'));
+      loadCartAndOrder(token);
+    } finally {
+      if (epochRef.current === epoch) setCartBusy(false);
     }
   }
 
   async function handleResetChat() {
-    if (token && sessionId) {
+    if (!token || busy) return;
+    const epoch = epochRef.current;
+    if (sessionId) {
       await apiClient.resetChat(token, sessionId).catch(() => undefined);
+      if (epochRef.current !== epoch) return;
     }
     setSessionId(undefined);
     setMessages([]);
     setConstraints(null);
     setPendingConfirmation(null);
     setError(null);
+    loadCartAndOrder(token);
   }
 
   function handleLogout() {
+    epochRef.current += 1;
+    setSending(false);
+    setCartBusy(false);
+    setError(null);
     setToken(null);
     setProfile(null);
     setSessionId(undefined);
@@ -91,21 +209,34 @@ export function App() {
       <ProfileBanner
         profile={profile}
         constraints={constraints}
+        busy={busy}
         onResetChat={handleResetChat}
         onLogout={handleLogout}
       />
 
-      {error && <div className="error-banner global-error">{error}</div>}
+      {error && (
+        <div className="error-banner global-error" role="alert">
+          {error}
+        </div>
+      )}
 
       <main className="main-grid">
-        <ChatPanel messages={messages} sending={sending} onSend={handleSend} token={token} />
+        <ChatPanel
+          messages={messages}
+          sending={sending}
+          disabled={cartBusy}
+          onSend={handleSend}
+          token={token}
+        />
         <CartOrderSidebar
           cart={cart}
           pendingConfirmation={pendingConfirmation}
           order={order}
-          sending={sending}
+          busy={busy}
           onConfirmOrder={() => handleSend('Yes, confirm and place the order')}
           onCancelConfirmation={() => handleSend('Cancel')}
+          onRemoveItem={(dishId) => changeCart((t) => apiClient.removeCartItem(t, dishId))}
+          onEmptyCart={() => changeCart((t) => apiClient.clearCart(t))}
         />
       </main>
     </div>
