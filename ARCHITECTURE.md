@@ -10,33 +10,51 @@ Browser (apps/web) ──▶ Caddy (TLS: twiggy.20-6-74-79.sslip.io)
                          └── /*                          ──▶ apps/web (:80)
 ```
 
-`apps/agent` orchestrates Gemma 4 (`@google/genai`, `temperature: 0`) over Streamable HTTP MCP (`/mcp`) using the 8 brief tools: `search_restaurants`, `get_menu`, `add_to_cart`, `view_cart`, `preview_order`, `place_order`, `track_order`, and `cancel_order`.
+`apps/agent` orchestrates Gemma 4 (`temperature: 0`) over Streamable HTTP MCP (`/mcp`) using the 8 brief tools: `search_restaurants`, `get_menu`, `add_to_cart`, `view_cart`, `preview_order`, `place_order`, `track_order`, and `cancel_order`.
+
+**Model fallback (`apps/agent/src/gemma.ts`)**: `GEMMA_MODEL` is tried first, then the models in `GEMMA_FALLBACK_MODEL` (default `gemma-4-26b-a4b-it`, `gemini-3.1-flash-lite-preview`, `gemini-3-flash-preview`), so a reply may come from a Gemini model. Each model gets two attempts on a `429`, a `5xx` or a dropped connection. After a timeout (20 s per attempt) or a `404` the next model is tried at once. Any other `4xx` stops the call. One `generate` call takes at most 45 s in total; a turn can make up to 8 such calls. The API key is part of the request URL and is never written to a log, an error or a reply.
 
 ## 2. Confirmation Flow & Cart-Hash Binding
 
-1. **Cart Mutation (`add_to_cart`)**: Mutates the user's cart in Postgres (supporting additive or `set_quantity: true` updates) and recomputes a canonical SHA-256 `cart_hash` (`restaurantId::dishId:qty:price|...`).
-2. **Preview (`preview_order` -> `POST /orders/preview`)**: Pins `delivery_address` and coordinates strictly to `user_profiles` (rejecting mismatched caller-supplied addresses), computes subtotal, delivery fee, taxes, and ETA (`prep_minutes` + Haversine travel time), and persists a single-use `confirmation_id` in `order_confirmations` bound to `(user_id, cart_hash, expires_at)` with `CONFIRMATION_TTL_MS = 10 minutes`.
-3. **High-Value Gate (`> ₹2,000`)**: If `total_inr > 2000`, `requires_reconfirmation: true` is returned. `apps/agent/src/tool-guard.ts` never auto-confirms; a separate explicit user confirmation turn after the high-value prompt is shown is required before `confirm_high_value: true` can be sent to `place_order`.
-4. **Atomic Placement (`place_order` -> `POST /orders`)**: Inside a DB transaction:
+1. **Cart Mutation (`add_to_cart`)**: Mutates the user's cart in Postgres (supporting additive or `set_quantity: true` updates) and recomputes a canonical SHA-256 `cart_hash` (`restaurantId::dishId:qty:price|...`). The cart row is created with `ON CONFLICT DO NOTHING` and locked during an add, so parallel first requests of a new user all succeed.
+2. **Preview (`preview_order` -> `POST /orders/preview`)**: Pins `delivery_address` and coordinates strictly to `user_profiles` (rejecting mismatched caller-supplied addresses), refuses a restaurant outside the profile's city, computes subtotal, delivery fee, taxes, and ETA (`prep_minutes` + Haversine travel time), and persists a single-use `confirmation_id` in `order_confirmations` bound to `(user_id, cart_hash, expires_at)` with `CONFIRMATION_TTL_MS = 10 minutes`.
+3. **Explicit Confirmation (`apps/agent/src/constraints.ts`, `tool-guard.ts`)**: `place_order` is refused with `CONFIRMATION_REQUIRED` unless the user's message is an explicit confirmation: it contains a yes or confirm phrase, in English or Hinglish (`yes, confirm`, `haan ji`), and nothing that cancels, negates, changes, postpones or asks. `cancel kar do`, `theek hai, but change the address first`, `yes but make it two` and `should I confirm?` are not confirmations. When in doubt the message is not a confirmation.
+4. **High-Value Gate (`> ₹2,000`)**: If `total_inr > 2000`, `requires_reconfirmation: true` is returned. `apps/agent/src/tool-guard.ts` never auto-confirms; a separate explicit user confirmation turn after the high-value prompt is shown is required before `confirm_high_value: true` can be sent to `place_order`.
+5. **Atomic Placement (`place_order` -> `POST /orders`)**: Inside a DB transaction:
    - Verifies `confirmation_id` exists, belongs to `user_id`, is unused, and has not expired.
    - Recomputes current `cart_hash` and rejects with `CART_MODIFIED` if the cart changed after preview.
-   - Re-checks `restaurant.is_open`, diet, and allergen guardrails.
+   - Re-checks `restaurant.is_open`, the delivery city, diet, and allergen guardrails.
    - Marks `confirmation_id` as consumed (`used_at`), creates the `orders` (`status: 'PLACED'`) + initial `order_events` row, and clears the cart.
 
 ## 3. Order Lifecycle Simulator & Cancellation
 
 - Orders progress deterministically through `PLACED -> ACCEPTED -> PREPARING -> OUT_FOR_DELIVERY -> DELIVERED` based on `created_at` elapsed time and `eta_minutes` (`ACCEPTED` at 15s, `PREPARING` at 40s, `OUT_FOR_DELIVERY` at 65% ETA / >=90s, `DELIVERED` at 100% ETA / >=120s).
-- Both a 15-second background sweeper and on-read `syncOrderLifecycle()` advance due orders and append `order_events`, so progression survives process restarts.
-- `cancel_order` (`POST /orders/:id/cancel`) is allowed only before `OUT_FOR_DELIVERY`; cancelling an already `CANCELLED`, `OUT_FOR_DELIVERY`, or `DELIVERED` order is rejected with `ORDER_CANNOT_CANCEL` (`409`). Cancelled orders never advance to `DELIVERED`.
+- Both a 15-second background sweeper and an on-read sync advance due orders and append `order_events`, so progression survives process restarts. The sync and the cancel lock the order row (`SELECT ... FOR UPDATE`) in a transaction, so parallel requests write each event once.
+- `cancel_order` (`POST /orders/:id/cancel`) is allowed only before `OUT_FOR_DELIVERY`; cancelling an already `CANCELLED`, `OUT_FOR_DELIVERY`, or `DELIVERED` order is rejected with `ORDER_CANNOT_CANCEL` (`409`), also for the second of two parallel cancels. The order is the one named in the path; an `order_id` in the body is ignored. Cancelled orders never advance to `DELIVERED`.
 
 ## 4. Code-Enforced Guardrails & Prompt-Injection Defense
 
-Safety and business rules are enforced in `packages/shared/src/guardrails.ts` and `apps/api/src/commerce/service.ts`:
+Rules of the user's profile are enforced in `packages/shared/src/guardrails.ts` and `apps/api/src/commerce/service.ts`:
 - **Allergen Block (`ALLERGEN_CONFLICT`)** and **Diet Block (`DIET_VIOLATION`)**: `jain` (`veg` + `jain_friendly`), `veg`, `egg`/`eggetarian` (`veg` + `egg`), `nonveg`.
 - **Closed Restaurant Block (`RESTAURANT_CLOSED`)**: Rejects cart additions, previews, and placement when `is_open === false`.
-- **Prompt-Injection Defense**: Restaurant `description` is omitted from `search_restaurants` and `get_menu` responses so injected instructions (`R007`, `R023`, `R041`, `R058`, `R077`, `R096`, `R111`, `R118`) never reach the model, while `preview_order` pins `delivery_address` to `user_profiles` on the server.
+- **Delivery Area Block (`OUT_OF_DELIVERY_AREA`, `409`)**: Rejects cart additions, previews, and placement when the restaurant is not in the profile's city; the message names both cities. Register and profile update refuse (`400`) an address that names another supported city and not the profile's own.
+- **Prompt-Injection Defense**: Restaurant `description` is omitted from `search_restaurants` and `get_menu` responses so injected instructions (`R007`, `R023`, `R041`, `R058`, `R077`, `R096`, `R111`, `R118`) never reach the model through the tools, while `preview_order` pins `delivery_address` to `user_profiles` on the server. The public route `GET /restaurants/:id/description` returns a description, marked `untrusted: true`; the agent does not call it.
 
-## 5. Voice Ordering (`POST /api/voice/transcribe`)
+Limits stated in the chat are enforced in `apps/agent/src/constraints.ts` and `tool-guard.ts`, and are never looser than the profile:
+- **Reading the message**: diet and allergies are read from lists (`allergic to peanuts, dairy and soy`), from `peanut allergy` and `no peanuts!`; `eggetarian` is `egg`; a number followed by minutes is a time limit, not a budget; a budget is read from `under 400`, `within ₹400`, `Rs 400` and `budget is 400`.
+- **Whole order or one dish**: a statement about the person or the order (`I am vegetarian`, `veg only`, `jain food`) sets the session's diet. A diet inside a dish request (`add a veg biryani`) applies only to the dishes added in that turn.
+- **`add_to_cart`**: diet and allergies are checked for a dish known from a loaded menu or from the cart; a dish known from neither is refused with `DISH_NOT_LOADED`.
+- **`preview_order` and `place_order`**: every item of the cart is checked against the session's diet and allergies; a conflict is refused with `DIET_VIOLATION` or `ALLERGEN_CONFLICT`, naming the dish.
+- **Budget**: does not block. When a preview is over the budget, the reply says by how much; the sentence is added by code, not by the model.
 
-- `apps/api/src/voice/sarvam.ts` proxies `multipart/form-data` audio (<=30s) to `https://api.sarvam.ai/speech-to-text` using `api-subscription-key`, `model: 'saaras:v4'`, `mode: 'codemix'`, and `language_code: 'unknown'`.
-- `apps/web/src/components/ChatPanel.tsx` records `audio/webm;codecs=opus` up to 25s, populates the composer for user review, supports Hinglish confirmations/cancellations (`haan`, `haan ji`, `theek hai`, `kar do`, `nahi`, `mat karo`), and offers opt-in `speechSynthesis` (`en-IN` / `hi-IN`).
+## 5. Agent Session State & Failures
+
+- **Cart**: at the start of every turn the agent loads the server's cart with `view_cart` (not listed in `tool_calls`), so a cart saved before New Chat or a new sign-in is known. If that call fails, the last known cart is used. A pending confirmation is dropped when the cart hash no longer matches it.
+- **Order**: `state.order` follows the results of `place_order`, `track_order` and `cancel_order`. A tracked order that is older than the shown one does not replace it.
+- **Model failure**: if the model fails after the turn already did something (order placed or cancelled, cart changed, preview made), the answer is `200` with a factual reply built from the state, and the turn is kept in the history. If nothing was done, the answer is `503 MODEL_UNAVAILABLE` and the session is unchanged. If `place_order` itself gets no answer, the reply says that it is unknown whether the order was placed; the confirmation is kept, and being single-use it cannot order twice. Anything else is `500 INTERNAL_ERROR`, logged on the server. Errors are JSON `{ error: { code, message } }`.
+- **Web app (`apps/web`)**: loads the cart and the latest order that is still running after sign-in, after New Chat and after a failed chat request, and reads a running order's status every 15 s while the tab is visible, until `DELIVERED` or `CANCELLED`. The cart panel can remove a dish or empty the cart. After a failed message the server's text is shown and the typed text is put back in the input.
+
+## 6. Voice Ordering (`POST /api/voice/transcribe`)
+
+- `apps/api/src/voice/sarvam.ts` proxies `multipart/form-data` audio (<=30s) to `https://api.sarvam.ai/speech-to-text` using `api-subscription-key`, `model: 'saaras:v4'`, `mode: 'codemix'`, and `language_code: 'unknown'`. The audio is sent as its base type without parameters (`audio/webm;codecs=opus` becomes `audio/webm`) with a matching file name. A provider error is answered with a short plain message; the details go to the server log only, without audio or transcript.
+- `apps/web/src/components/ChatPanel.tsx` records up to 25s in the first type the browser supports of `audio/webm;codecs=opus`, `audio/webm` and `audio/mp4`, populates the composer for user review, and offers opt-in `speechSynthesis` (`en-IN` / `hi-IN`).

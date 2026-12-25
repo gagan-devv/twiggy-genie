@@ -60,14 +60,32 @@ SEED_EVALUATOR_PASSWORD=evaluator-pass-123
 MCP_STATELESS=true
 ```
 
+The `DATABASE_URL` above uses the compose host name `postgres`; for a local run use `localhost`, as below. `GEMMA_FALLBACK_MODEL` (optional) is a comma-separated list of models to try after `GEMMA_MODEL`.
+
 ## Local Setup
 
 ```bash
+# PostgreSQL 16 in a container (skip these three lines if DATABASE_URL points to your own database)
+docker run -d --name twiggy-pg -e POSTGRES_PASSWORD=postgres -e POSTGRES_DB=twiggy_genie -p 127.0.0.1:5432:5432 docker.io/library/postgres:16-alpine
+until docker exec twiggy-pg pg_isready -h 127.0.0.1 -U postgres; do sleep 1; done
+export DATABASE_URL=postgresql://postgres:postgres@localhost:5432/twiggy_genie
+
 npm ci
+npm run build       # before the seed, which imports the built @twiggy/shared
 npm run db:migrate
 npm run db:seed
-npm run build
 npm test
+```
+
+### PostgreSQL tests
+
+`apps/api/test/concurrency.pg.test.ts` sends parallel requests (first cart requests of a new user, order status reads, cancels) and needs a real PostgreSQL, because the in-memory database of the other tests runs one statement at a time. `npm test` skips these 5 tests unless `TEST_DATABASE_URL` is set. It is read by this test file only, and the database must be a disposable one: the file creates the tables and seeds them.
+
+```bash
+docker run -d --name twiggy-test-pg -e POSTGRES_PASSWORD=postgres -e POSTGRES_DB=twiggy_test -p 127.0.0.1:5433:5432 --tmpfs /var/lib/postgresql/data docker.io/library/postgres:16-alpine
+until docker exec twiggy-test-pg pg_isready -h 127.0.0.1 -U postgres; do sleep 1; done
+TEST_DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:5433/twiggy_test npm test --workspace=@twiggy/api
+docker rm -f twiggy-test-pg
 ```
 
 ## Endpoints & MCP Tools
@@ -77,16 +95,18 @@ npm test
 | API (`3001`) | `GET /health` | None | Healthcheck |
 | API (`3001`) | `POST /api/eval/token` | None (rate-limited) | Create fresh user + profile and issue MCP Bearer JWT |
 | API (`3001`) | `POST /auth/register`, `POST /auth/login` | None | Issue Bearer JWT + profile |
-| API (`3001`) | `GET/PUT /me/profile` | Bearer JWT | Read/update diet, allergens, city, address |
+| API (`3001`) | `GET/PUT /me/profile` | Bearer JWT | Read/update diet, allergens, city, address. An address that names another supported city is refused (`400`), also on register |
 | API (`3001`) | `GET /restaurants`, `GET /restaurants/:id/menu` | Optional JWT | Search restaurants (`veg_only`, `max_price`, `max_eta_minutes`, `cuisine`, `min_rating`) & menus |
-| API (`3001`) | `GET/POST/PATCH/DELETE /cart*` | Bearer JWT | Cart CRUD with guardrail checks |
-| API (`3001`) | `POST /orders/preview`, `POST /orders`, `GET /orders*`, `POST /orders/:id/cancel` | Bearer JWT | Preview (`confirmation_id`), place, track lifecycle, & cancel orders |
-| API (`3001`) | `POST /api/voice/transcribe` | Bearer JWT | Sarvam `saaras:v4` STT (<=30s audio) |
-| MCP (`3002`) | `POST/GET/DELETE /mcp`, `GET /health` | Bearer JWT | Streamable HTTP MCP server (`MCP_STATELESS=true` supported) |
-| Agent (`3003`) | `POST /agent/chat`, `POST /agent/reset`, `GET /health` | Bearer JWT | Gemma 4 multi-turn concierge loop |
+| API (`3001`) | `GET /cart`, `POST /cart/items`, `PATCH /cart/items/:dishId`, `DELETE /cart` | Bearer JWT | Cart CRUD with guardrail checks (diet, allergens, closed restaurant, delivery city) |
+| API (`3001`) | `POST /orders/preview`, `POST /orders`, `GET /orders*`, `POST /orders/:id/cancel` | Bearer JWT | Preview (`confirmation_id`), place, track lifecycle, & cancel orders. Cancel acts on the order in the path |
+| API (`3001`) | `POST /api/voice/transcribe` | Bearer JWT | Sarvam `saaras:v4` STT (<=30s audio). A provider error is answered with a short plain message |
+| MCP (`3002`) | `POST/GET/DELETE /mcp`, `GET /health` | Bearer JWT | Streamable HTTP MCP server. With `MCP_STATELESS=true` (the compose default) only `POST` is served; `GET` and `DELETE` need a session and return `400` |
+| Agent (`3003`) | `POST /agent/chat`, `POST /agent/reset`, `GET /health` | Bearer JWT | Gemma 4 multi-turn concierge loop. Errors are JSON `{ error: { code, message } }`: `503 MODEL_UNAVAILABLE` (nothing was changed), `500 INTERNAL_ERROR` |
 
 The 8 MCP tools on `/mcp`:
 `search_restaurants`, `get_menu`, `add_to_cart`, `view_cart`, `preview_order`, `place_order`, `track_order`, `cancel_order`.
+
+Delivery is only within the city of the user's profile: `add_to_cart`, `preview_order` and `place_order` refuse a restaurant in another city with `OUT_OF_DELIVERY_AREA` (`409`). Confirmation, guardrails, session state and model fallback are described in [`ARCHITECTURE.md`](ARCHITECTURE.md).
 
 ## Running Evals
 
