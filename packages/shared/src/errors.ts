@@ -18,6 +18,7 @@ export const ErrorCodeSchema = z.enum([
   'HIGH_VALUE_RECONFIRM_REQUIRED',
   'ORDER_CANNOT_CANCEL',
   'RATE_LIMITED',
+  'OUT_OF_DELIVERY_AREA',
 ]);
 
 export type ErrorCode = z.infer<typeof ErrorCodeSchema>;
@@ -40,6 +41,7 @@ export const ERROR_CODES: Record<ErrorCode, ErrorCode> = {
   HIGH_VALUE_RECONFIRM_REQUIRED: 'HIGH_VALUE_RECONFIRM_REQUIRED',
   ORDER_CANNOT_CANCEL: 'ORDER_CANNOT_CANCEL',
   RATE_LIMITED: 'RATE_LIMITED',
+  OUT_OF_DELIVERY_AREA: 'OUT_OF_DELIVERY_AREA',
 };
 
 export const ERROR_HTTP_STATUS: Record<ErrorCode, number> = {
@@ -60,6 +62,7 @@ export const ERROR_HTTP_STATUS: Record<ErrorCode, number> = {
   HIGH_VALUE_RECONFIRM_REQUIRED: 428,
   ORDER_CANNOT_CANCEL: 409,
   RATE_LIMITED: 429,
+  OUT_OF_DELIVERY_AREA: 409,
 };
 
 export const ErrorResponseSchema = z.object({
