@@ -284,10 +284,12 @@ export class CommerceService {
     }
 
     const profile = await this.getUserProfileOrThrow(this.db, userId);
+    this.assertRestaurantInDeliveryArea(restRow, profile);
     this.assertDishAllowedForProfile(dishRow, profile);
 
     await this.db.transaction(async (tx) => {
-      const cart = await this.ensureCart(tx, userId);
+      // Lock the cart row so parallel adds of one user run one after the other.
+      const cart = await this.ensureCart(tx, userId, true);
 
       if (cart.restaurantId && cart.restaurantId !== restRow.id) {
         if (!input.replace_cart) {
@@ -410,6 +412,7 @@ export class CommerceService {
     }
 
     const profile = await this.getUserProfileOrThrow(this.db, userId);
+    this.assertRestaurantInDeliveryArea(restRow, profile);
     for (const item of cart.items) {
       this.assertDishAllowedForProfile(
         {
@@ -571,6 +574,7 @@ export class CommerceService {
       }
 
       const profile = await this.getUserProfileOrThrow(tx, userId);
+      this.assertRestaurantInDeliveryArea(restRow, profile);
       for (const item of cartView.items) {
         this.assertDishAllowedForProfile(
           {
@@ -691,8 +695,35 @@ export class CommerceService {
     ];
   }
 
-  async syncOrderLifecycle(
-    executor: Database | Parameters<Parameters<Database['transaction']>[0]>[0],
+  /** Brings one order up to date. Takes the row lock, so parallel callers write each event once. */
+  private async syncOrder(
+    orderRow: typeof orders.$inferSelect,
+  ): Promise<typeof orders.$inferSelect> {
+    if (orderRow.status === 'CANCELLED' || orderRow.status === 'DELIVERED') {
+      return orderRow;
+    }
+    const elapsedMs = Date.now() - orderRow.createdAt.getTime();
+    const due = this.getLifecycleMilestones(orderRow.etaMinutes).filter(
+      (m) => elapsedMs >= m.offsetMs,
+    );
+    if (due.length === 0 || due[due.length - 1].status === orderRow.status) {
+      return orderRow;
+    }
+
+    return this.db.transaction(async (tx) => {
+      const [locked] = await tx
+        .select()
+        .from(orders)
+        .where(eq(orders.id, orderRow.id))
+        .limit(1)
+        .for('update');
+      return locked ? this.syncOrderLifecycle(tx, locked) : orderRow;
+    });
+  }
+
+  /** The caller must hold the lock on the order row (`FOR UPDATE`) in `executor`'s transaction. */
+  private async syncOrderLifecycle(
+    executor: Parameters<Parameters<Database['transaction']>[0]>[0],
     orderRow: typeof orders.$inferSelect,
   ): Promise<typeof orders.$inferSelect> {
     if (orderRow.status === 'CANCELLED' || orderRow.status === 'DELIVERED') {
@@ -753,7 +784,7 @@ export class CommerceService {
       .from(orders)
       .where(inArray(orders.status, ['PLACED', 'ACCEPTED', 'PREPARING', 'OUT_FOR_DELIVERY']));
     for (const row of active) {
-      await this.syncOrderLifecycle(this.db, row);
+      await this.syncOrder(row);
     }
   }
 
@@ -764,7 +795,7 @@ export class CommerceService {
       .where(eq(orders.userId, userId))
       .orderBy(desc(orders.createdAt));
 
-    const synced = await Promise.all(orderRows.map((o) => this.syncOrderLifecycle(this.db, o)));
+    const synced = await Promise.all(orderRows.map((o) => this.syncOrder(o)));
     return Promise.all(synced.map((o) => this.hydrateOrder(o)));
   }
 
@@ -782,17 +813,19 @@ export class CommerceService {
       throw new AppError(ERROR_CODES.FORBIDDEN, 'You do not have access to this order');
     }
 
-    const synced = await this.syncOrderLifecycle(this.db, orderRow);
+    const synced = await this.syncOrder(orderRow);
     return this.hydrateOrder(synced);
   }
 
   async cancelOrder(userId: string, orderId: string, reason?: string): Promise<Order> {
     const updatedRow = await this.db.transaction(async (tx) => {
+      // Row lock: a parallel cancel or lifecycle sync waits here and then sees this one's result.
       const [orderRow] = await tx
         .select()
         .from(orders)
         .where(eq(orders.id, orderId))
-        .limit(1);
+        .limit(1)
+        .for('update');
 
       if (!orderRow) {
         throw new AppError(ERROR_CODES.NOT_FOUND, `Order ${orderId} not found`);
@@ -886,15 +919,18 @@ export class CommerceService {
   private async ensureCart(
     executor: Database | Parameters<Parameters<Database['transaction']>[0]>[0],
     userId: string,
+    lock = false,
   ): Promise<typeof carts.$inferSelect> {
-    const [existing] = await executor
-      .select()
-      .from(carts)
-      .where(eq(carts.userId, userId))
-      .limit(1);
+    const find = () => {
+      const query = executor.select().from(carts).where(eq(carts.userId, userId)).limit(1);
+      return lock ? query.for('update') : query;
+    };
+    const [existing] = await find();
     if (existing) return existing;
 
-    const [created] = await executor.insert(carts).values({ userId }).returning();
+    // A parallel request may create the cart first: let that insert win and read its row.
+    await executor.insert(carts).values({ userId }).onConflictDoNothing({ target: carts.userId });
+    const [created] = await find();
     return created;
   }
 
@@ -970,6 +1006,24 @@ export class CommerceService {
       throw new AppError(ERROR_CODES.NOT_FOUND, 'User profile not found');
     }
     return profile;
+  }
+
+  private assertRestaurantInDeliveryArea(
+    restaurant: typeof restaurants.$inferSelect,
+    profile: typeof userProfiles.$inferSelect,
+  ): void {
+    const deliveryCity = profile.defaultCity || 'Bengaluru';
+    if (restaurant.city !== deliveryCity) {
+      throw new AppError(
+        ERROR_CODES.OUT_OF_DELIVERY_AREA,
+        `Restaurant ${restaurant.name} (${restaurant.id}) is in ${restaurant.city} and does not deliver to your city, ${deliveryCity}`,
+        {
+          restaurant_id: restaurant.id,
+          restaurant_city: restaurant.city,
+          delivery_city: deliveryCity,
+        },
+      );
+    }
   }
 
   private assertDishAllowedForProfile(
