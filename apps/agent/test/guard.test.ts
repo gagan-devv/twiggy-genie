@@ -578,6 +578,29 @@ const LIMIT_EXAMPLES: Array<[string, Limits]> = [
   ["can't eat fried food so egg curry with paneer", {}],
   ["skip the cutlery, fried paneer please", {}],
   ["skip the raw onion and get me paneer tikka", {}],
+  // The object of an avoiding word, up to the first linking word
+  ["don't add anything with egg", { allergens: ['egg'] }],
+  ["can't eat a curry with egg", { allergens: ['egg'] }],
+  ["don't add anything with onion or egg", { allergens: ['egg'] }],
+  ["can't eat anything made from milk", { allergens: ['dairy'] }],
+  ["don't add cheese to my burger with egg", { allergens: ['dairy'] }],
+  ['everything except for peanuts', { allergens: ['peanut'] }],
+  ['I am not picky I eat everything except peanuts', { allergens: ['peanut'] }],
+  ["I don't mind anything except peanuts", { allergens: ['peanut'] }],
+  ['I eat everything except cheese and egg', { allergens: ['dairy', 'egg'] }],
+  ['allergic to nothing but peanuts', { allergens: ['peanut'] }],
+  ['allergic to everything except peanuts', { allergens: ['peanut'] }],
+  ["I don't eat onion skip the cheese", { allergens: ['dairy'] }],
+  ["don't forget to skip the cheese", { allergens: ['dairy'] }],
+  ["don't add onion and skip the cheese", { allergens: ['dairy'] }],
+  ["don't ever add cheese", { allergens: ['dairy'] }],
+  ['never ever give me egg', { allergens: ['egg'] }],
+  ['do not under any circumstances add cheese', { allergens: ['dairy'] }],
+  ['hold any extra cheese', { allergens: ['dairy'] }],
+  ['skip karo cheese', { allergens: ['dairy'] }],
+  ["don't add onion, garlic and milk to the curry", { allergens: ['dairy'] }],
+  ['egg or any peanuts mat dalna', { allergens: ['egg', 'peanut'] }],
+  ['no cheese, no delivery charge', { allergens: ['dairy'] }],
   // A line break inside a sentence does not end it
   ["I can't have\nany peanuts", { allergens: ['peanut'] }],
   ['I have a peanut\nallergy', { allergens: ['peanut'] }],
@@ -900,11 +923,78 @@ const ORDINARY_ORDERS = [
   "don't send cutlery with the paneer tikka",
   'skip the cutlery with my butter naan',
   "don't want my egg curry too hot",
+  // What follows a linking word is the dish; a refused exception or omission is a wish
+  'dont add onion to my burger with cheese please',
+  'dont add mayo in my sandwich with cheese',
+  "don't add extra sugar to the lassi with milk",
+  "don't add anything extra to the pizza with cheese",
+  "don't add anything else with the butter naan",
+  'skip the onion in the curry with paneer',
+  'skip the onion on the pizza and the burger with cheese',
+  'leave the onion out of my burger with cheese',
+  "don't add more masala with the egg roll",
+  'everything except onion on the paneer pizza',
+  'everything but onions on my cheese burger',
+  "don't give me anything except paneer",
+  "can't eat anything except paneer and curd",
+  'nothing but paneer please',
+  'dont ever skip paneer',
+  'never ever omit the cheese',
+  'do not under any circumstances skip the cheese',
+  'please never leave out the cheese',
+  'no delivery charge on paneer pizza',
+  'no delivery fee on the paneer pizza',
+  'no minimum order on paneer pizza',
+  'no extra charge on paneer pizza please',
+  'without any extra fee for cheese',
+  'hold on, paneer pizza please',
+  'skip the onion, naan and paneer please',
 ];
 
 describe('extractTurnConstraints', () => {
   it.each(ORDINARY_ORDERS)('%j blocks nothing', (message) => {
     expect(extractTurnConstraints(message).allergens).toBeUndefined();
+  });
+
+  // The rule itself: after an avoiding phrase, a harmless thing and a linking word comes the dish
+  const AVOIDING = [
+    'skip', "don't add", 'dont ever add', "please don't put", 'hold the', 'leave out', "can't eat", "don't give me", 'never ever put', 'bina',
+    'everything except', 'anything but', 'mat dalna', 'nahi chahiye',
+  ];
+  const avoid = (phrase: string, thing: string) => (/^(mat|nahi)/.test(phrase) ? `${thing} ${phrase}` : `${phrase} ${thing}`);
+
+  it.each(AVOIDING)('%j a harmless thing blocks nothing of the dish', (phrase) => {
+    const things = ['onion', 'extra sugar', 'any sauce', 'cutlery', 'a straw', 'more masala', 'anything extra', 'anything else', 'onion and garlic', 'onion, garlic'];
+    const links = ['to', 'in', 'on', 'onto', 'into', 'with', 'from', 'for', 'of', 'inside', 'over', 'when you make', 'while making', 'so', 'and add', 'and get me'];
+    const dishes = ['the paneer pizza', 'my burger with cheese', 'curry with egg', 'pizza with extra cheese', 'the butter naan', 'noodles with peanuts', 'prawn curry'];
+    const blocked: string[] = [];
+    for (const thing of things) {
+      for (const link of links) {
+        for (const dish of dishes) {
+          for (const tail of ['', ' please', ' and a coke']) {
+            const message = `${avoid(phrase, thing)} ${link} ${dish}${tail}`;
+            if (extractTurnConstraints(message).allergens) blocked.push(message);
+          }
+        }
+      }
+    }
+    expect(blocked).toEqual([]);
+  });
+
+  it.each(AVOIDING)('%j an allergen blocks it', (phrase) => {
+    const foods = [
+      ['peanuts', 'peanut'], ['paneer', 'dairy'], ['egg', 'egg'], ['prawns', 'shellfish'], ['cashews', 'tree_nut'], ['tofu', 'soy'], ['maida', 'gluten'],
+    ] as const;
+    const missed: string[] = [];
+    for (const before of ['', 'the ', 'any ', 'any extra ', 'roasted ', 'onion and ', 'onion, garlic and ', 'cheese or any ']) {
+      for (const [food, allergen] of foods) {
+        for (const tail of ['', ' please', ' on my burger', ' to the curry']) {
+          const message = `${avoid(phrase, before + food)}${tail}`;
+          if (!extractTurnConstraints(message).allergens?.includes(allergen)) missed.push(message);
+        }
+      }
+    }
+    expect(missed).toEqual([]);
   });
 
   it.each(LIMIT_EXAMPLES)('%j', (message, expected) => {
