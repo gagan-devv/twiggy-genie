@@ -11,6 +11,20 @@ export type TranscribeAudioFn = (params: {
   languageCode?: string;
 }) => Promise<TranscribeResult>;
 
+const TRANSCRIPTION_FAILED_MESSAGE =
+  'Could not transcribe the recording. Please try again or type your message.';
+
+const AUDIO_EXTENSIONS: Record<string, string> = {
+  'audio/webm': 'webm',
+  'audio/mp4': 'mp4',
+  'audio/ogg': 'ogg',
+  'audio/wav': 'wav',
+  'audio/x-wav': 'wav',
+  'audio/mpeg': 'mp3',
+  'audio/aac': 'aac',
+  'audio/flac': 'flac',
+};
+
 const MAX_AUDIO_BYTES = 5 * 1024 * 1024; // 5 MB (~30s webm/opus or wav safety cap)
 
 export async function transcribeWithSarvam(params: {
@@ -40,26 +54,43 @@ export async function transcribeWithSarvam(params: {
     );
   }
 
+  // The provider rejects type parameters (`audio/webm;codecs=opus`), so send the base type only.
+  const baseType = params.file.type.split(';')[0].trim().toLowerCase();
+  const extension = AUDIO_EXTENSIONS[baseType];
+  const upload = extension
+    ? new File([params.file], `audio.${extension}`, { type: baseType })
+    : params.file;
+
   const form = new FormData();
-  form.append('file', params.file, params.file.name || 'audio.webm');
+  form.append('file', upload, upload.name || 'audio.webm');
   form.append('model', 'saaras:v4');
   form.append('mode', params.mode ?? 'codemix');
   form.append('language_code', params.languageCode ?? 'unknown');
 
   const fetchFn = params.fetchImpl ?? globalThis.fetch;
-  const res = await fetchFn('https://api.sarvam.ai/speech-to-text', {
-    method: 'POST',
-    headers: {
-      'api-subscription-key': apiKey,
-    },
-    body: form,
-  });
+  let res: Response;
+  try {
+    res = await fetchFn('https://api.sarvam.ai/speech-to-text', {
+      method: 'POST',
+      headers: {
+        'api-subscription-key': apiKey,
+      },
+      body: form,
+    });
+  } catch (err) {
+    console.error('Sarvam speech-to-text request failed:', err instanceof Error ? err.message : err);
+    throw new AppError(ERROR_CODES.VALIDATION_ERROR, TRANSCRIPTION_FAILED_MESSAGE, undefined, 502);
+  }
 
   if (!res.ok) {
+    // Provider details stay in the server log; the audio and any transcript are never logged.
     const errText = await res.text().catch(() => '');
+    console.error(
+      `Sarvam speech-to-text failed (${res.status}, sent as ${upload.type || 'unknown type'}): ${(errText || res.statusText).slice(0, 500)}`,
+    );
     throw new AppError(
       ERROR_CODES.VALIDATION_ERROR,
-      `Sarvam speech-to-text failed (${res.status}): ${errText || res.statusText}`,
+      TRANSCRIPTION_FAILED_MESSAGE,
       undefined,
       res.status >= 400 && res.status < 500 ? 400 : 502,
     );
