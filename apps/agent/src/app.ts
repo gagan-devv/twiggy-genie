@@ -8,7 +8,7 @@ import { Hono } from 'hono';
 import { cors } from 'hono/cors';
 import { z } from 'zod';
 import { runAgentTurn } from './agent-loop.js';
-import { createGemmaClient } from './gemma.js';
+import { createGemmaClient, ModelUnavailableError, redactSecrets } from './gemma.js';
 import { createHttpMcpClient } from './mcp-client.js';
 import { SessionStore } from './session-store.js';
 import type { LlmClientLike, McpClientLike } from './types.js';
@@ -53,6 +53,16 @@ export function createAgentApp(deps: AgentAppDeps = {}): Hono {
 
   const app = new Hono();
   app.use('*', cors());
+
+  // Anything unexpected: a JSON error for the client, the cause only in the server log.
+  app.onError((err, c) => {
+    const detail = err instanceof Error ? (err.stack ?? `${err.name}: ${err.message}`) : String(err);
+    console.error(`[agent] ${c.req.method} ${c.req.path} failed: ${redactSecrets(detail)}`);
+    return c.json(
+      { error: { code: 'INTERNAL_ERROR', message: 'Something went wrong on our side. Please try again.' } },
+      500,
+    );
+  });
 
   app.get('/health', (c) => {
     return c.json({ ok: true, service: 'twiggy-agent' });
@@ -135,6 +145,18 @@ export function createAgentApp(deps: AgentAppDeps = {}): Hono {
         llm,
       });
       return c.json(response);
+    } catch (err) {
+      if (!(err instanceof ModelUnavailableError)) throw err;
+      return c.json(
+        {
+          error: {
+            code: 'MODEL_UNAVAILABLE',
+            message:
+              'The assistant is not available right now. Nothing was changed: your cart and orders are as before. Please try again in a moment.',
+          },
+        },
+        503,
+      );
     } finally {
       await mcp.close?.();
     }

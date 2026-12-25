@@ -1,6 +1,7 @@
 import {
   HIGH_VALUE_THRESHOLD_INR,
   type CartView,
+  type Diet,
   type Dish,
   type Order,
   type OrderPreview,
@@ -14,6 +15,7 @@ import {
   isUnderspecifiedRequest,
   mergeConstraints,
 } from './constraints.js';
+import { ModelUnavailableError, redactSecrets } from './gemma.js';
 import { sanitizeToolPayload } from './sanitize.js';
 import { validateAndGuardToolCall } from './tool-guard.js';
 import type {
@@ -22,6 +24,7 @@ import type {
   AgentSession,
   LlmClientLike,
   LlmTurnInput,
+  LlmTurnOutput,
   McpClientLike,
   TokenUsage,
   ToolTrace,
@@ -30,11 +33,29 @@ import type {
 const MAX_LOOP_STEPS = 8;
 const MAX_GUARD_RETRIES = 2;
 
-export function buildSystemPrompt(session: AgentSession): string {
+/** Refusals that come from a rule, not from a fault: the turn ends in phase `refused`. */
+const POLICY_REFUSAL_CODES = new Set([
+  'ALLERGEN_CONFLICT',
+  'DIET_VIOLATION',
+  'RESTAURANT_CLOSED',
+  'OUT_OF_DELIVERY_AREA',
+]);
+
+/** Shown when `place_order` was sent and no answer came back. */
+const PLACE_ORDER_UNKNOWN_REPLY =
+  'I sent your order but got no answer, so I do not know whether it was placed. Please check the order panel before you try again. If the order is not there, confirm once more: the confirmation works only once, so it cannot be ordered twice.';
+
+function cartLines(items: CartView['items']): string {
+  return items.map((i) => `${i.quantity} x ${i.name} (${i.dish_id})`).join(', ');
+}
+
+export function buildSystemPrompt(session: AgentSession, turn: { dishDiet?: Diet } = {}): string {
   const c = session.constraints;
-  const cartSummary = session.cart
-    ? `${session.cart.item_count} item(s) from ${session.cart.restaurant_name ?? 'N/A'}, total ₹${session.cart.total_inr}`
-    : 'empty';
+  const homeCity = session.profile.default_city;
+  const cartSummary =
+    session.cart && session.cart.items.length > 0
+      ? `${session.cart.item_count} item(s) from ${session.cart.restaurant_name ?? 'N/A'}, total ₹${session.cart.total_inr}: ${cartLines(session.cart.items)}`
+      : 'empty';
 
   const pendingSummary = session.pendingConfirmation
     ? `confirmation_id=${session.pendingConfirmation.confirmation_id}, total=₹${session.pendingConfirmation.total_inr}, requires_reconfirmation=${session.pendingConfirmation.requires_reconfirmation}`
@@ -51,6 +72,11 @@ export function buildSystemPrompt(session: AgentSession): string {
     `- max_eta_minutes: ${c.max_eta !== null ? c.max_eta : 'no limit'}`,
     `- min_spice: ${c.min_spice !== null ? c.min_spice : 'no minimum'}`,
     `- delivery_address: ${c.delivery_address}`,
+    ...(turn.dishDiet
+      ? [
+          `- dish_diet_this_turn: ${turn.dishDiet} (the user asked for a ${turn.dishDiet} dish: every dish added in this turn must be ${turn.dishDiet}; it does not apply to later turns or to the rest of the cart)`,
+        ]
+      : []),
     '',
     `[SESSION STATE]`,
     `- cart: ${cartSummary}`,
@@ -63,6 +89,7 @@ export function buildSystemPrompt(session: AgentSession): string {
     '4. ASK VS ACT: If a request is too vague (e.g. "something nice") or an ambiguous edit ("make it two") with an empty cart, ask a concise clarifying question instead of guessing.',
     '5. CONFIRMATION GATE: Always call preview_order after modifying the cart, present the itemized total and ETA, and ask the user to confirm before calling place_order. Never call place_order without explicit user confirmation. If total > ₹2000, explicitly ask the user to re-confirm the high-value total.',
     '6. MULTI-TURN EDITS: Preserve all active constraints (diet, allergens, city, max_total, max_eta) across follow-up edits like "make it two" or "swap X for Y".',
+    `7. DELIVERY AREA: Delivery is possible only within ${homeCity}, the city of the user's profile. Never add a dish or order from a restaurant in another city; if the user asks for one, say that delivery is only within ${homeCity}.`,
   ].join('\n');
 }
 
@@ -130,6 +157,106 @@ function updateSessionFromToolResult(
     session.highValuePromptShown = false;
     session.cart = null;
   }
+
+  // The order the session shows follows its status; an older order that was only looked up does not replace it.
+  if ((toolName === 'track_order' || toolName === 'cancel_order') && obj.id && obj.status) {
+    const order = obj as unknown as Order;
+    const shown = session.lastOrder;
+    if (!shown || shown.id === order.id || !(order.created_at < shown.created_at)) {
+      session.lastOrder = order;
+    }
+  }
+}
+
+function toolResultPayload(result: { content: Array<{ type: string; text?: string }> }): unknown {
+  const rawText = result.content.find((c) => c.type === 'text')?.text;
+  return sanitizeToolPayload(parseToolJson(rawText)).sanitized;
+}
+
+function logFailure(what: string, err: unknown): void {
+  const detail = err instanceof Error ? `${err.name}: ${err.message}` : String(err);
+  console.error(`[agent] ${what}: ${redactSecrets(detail)}`);
+}
+
+/**
+ * Makes `session.cart` the server's cart: the cart outlives a chat session and can be changed
+ * outside the chat. A confirmation for a different cart can no longer be used, so it is dropped.
+ * If the cart cannot be read, the turn goes on with the last known cart.
+ */
+async function loadServerCart(session: AgentSession, mcp: McpClientLike): Promise<void> {
+  try {
+    const result = await mcp.callTool('view_cart', {});
+    if (result.isError) return;
+    const referenced = session.lastReferencedDishIds;
+    updateSessionFromToolResult(session, 'view_cart', toolResultPayload(result));
+    // An empty cart says nothing about the dishes the chat last spoke of ("same again" after an order).
+    if (session.lastReferencedDishIds.length === 0) session.lastReferencedDishIds = referenced;
+  } catch (err) {
+    logFailure('view_cart at the start of the turn failed', err);
+    return;
+  }
+  if (
+    session.cart &&
+    session.pendingConfirmation &&
+    session.pendingConfirmation.cart_hash !== session.cart.cart_hash
+  ) {
+    session.pendingConfirmation = null;
+    session.highValuePromptShown = false;
+  }
+}
+
+/** What this turn has changed for the user so far. */
+interface TurnChanges {
+  orderPlaced: boolean;
+  placedOrder: Order | null;
+  cancelledOrder: Order | null;
+  cartChanged: boolean;
+  previewMade: boolean;
+}
+
+function hasChanges(done: TurnChanges): boolean {
+  return Boolean(done.orderPlaced || done.cancelledOrder || done.cartChanged || done.previewMade);
+}
+
+/** The reply when the model stopped answering after this turn had already changed something. */
+function buildFactualReply(session: AgentSession, done: TurnChanges): string {
+  const facts: string[] = [];
+  if (done.orderPlaced) {
+    const o = done.placedOrder;
+    facts.push(
+      o
+        ? `Your order was placed: order ${o.id} from ${o.restaurant_name}, total ₹${o.total_inr}, expected in about ${o.eta_minutes} minutes, delivered to ${o.delivery_address}.`
+        : 'Your order was placed. The order panel shows its details.',
+    );
+  }
+  if (done.cancelledOrder) {
+    const o = done.cancelledOrder;
+    facts.push(`Order ${o.id} from ${o.restaurant_name} was cancelled.`);
+  }
+  const preview = session.pendingConfirmation;
+  if (done.previewMade && preview) {
+    facts.push(
+      `Your order is ready to confirm: ${cartLines(preview.items)} from ${preview.restaurant_name}, total ₹${preview.total_inr}, about ${preview.eta_minutes} minutes, delivered to ${preview.delivery_address}. Nothing has been ordered yet.` +
+        (preview.requires_reconfirmation
+          ? ` The total is over ₹${preview.high_value_threshold_inr}; please confirm that you want to place this high-value order.`
+          : ' Please confirm if you want me to place it.'),
+    );
+  } else if (done.cartChanged && !done.orderPlaced) {
+    const cart = session.cart;
+    facts.push(
+      cart && cart.items.length > 0
+        ? `Your cart now has ${cartLines(cart.items)} from ${cart.restaurant_name ?? 'the restaurant'}, total ₹${cart.total_inr}. Nothing has been ordered yet.`
+        : 'Your cart was changed. Nothing has been ordered yet.',
+    );
+  }
+  return `I could not finish my answer, but this is what was done. ${facts.join(' ')}`;
+}
+
+function budgetRemark(session: AgentSession): string | null {
+  const preview = session.pendingConfirmation;
+  const max = session.constraints.max_total;
+  if (!preview || max === null || preview.total_inr <= max) return null;
+  return `Note: this total of ₹${preview.total_inr} is ₹${preview.total_inr - max} over your budget of ₹${max}.`;
 }
 
 export async function runAgentTurn(params: {
@@ -142,7 +269,10 @@ export async function runAgentTurn(params: {
   const { session, message, mcp, llm } = params;
 
   const patch = extractTurnConstraints(message);
+  const constraintsBefore = session.constraints;
   session.constraints = mergeConstraints(session.constraints, patch, session.profile);
+
+  await loadServerCart(session, mcp);
 
   const turnHasExplicitConfirmation = isExplicitConfirmation(message);
   const turnHasExplicitHighValueConfirmation =
@@ -227,15 +357,33 @@ export async function runAgentTurn(params: {
 
   let finalReply = '';
   let guardRetries = 0;
-  let orderPlacedThisTurn = false;
   let hadPolicyRefusal = false;
+  const done: TurnChanges = {
+    orderPlaced: false,
+    placedOrder: null,
+    cancelledOrder: null,
+    cartChanged: false,
+    previewMade: false,
+  };
 
-  for (let step = 0; step < MAX_LOOP_STEPS; step++) {
-    const llmOut = await llm.generate({
-      systemInstruction: buildSystemPrompt(session),
-      contents,
-      tools,
-    });
+  steps: for (let step = 0; step < MAX_LOOP_STEPS; step++) {
+    let llmOut: LlmTurnOutput;
+    try {
+      llmOut = await llm.generate({
+        systemInstruction: buildSystemPrompt(session, { dishDiet: patch.dish_diet }),
+        contents,
+        tools,
+      });
+    } catch (err) {
+      logFailure('model call failed', err);
+      if (!hasChanges(done)) {
+        // Nothing was done for the user: leave the session as it was, so the same message can be sent again.
+        session.constraints = constraintsBefore;
+        throw new ModelUnavailableError('The model did not answer.');
+      }
+      finalReply = buildFactualReply(session, done);
+      break;
+    }
 
     totalUsage.prompt_tokens += llmOut.usage.prompt_tokens;
     totalUsage.completion_tokens += llmOut.usage.completion_tokens;
@@ -262,6 +410,7 @@ export async function runAgentTurn(params: {
         session,
         turnHasExplicitConfirmation,
         turnHasExplicitHighValueConfirmation,
+        turnDishDiet: patch.dish_diet,
       });
 
       if (!guard.ok) {
@@ -273,11 +422,7 @@ export async function runAgentTurn(params: {
           error_code: guard.error_code,
           retried: guardRetries > 1,
         });
-        if (
-          guard.error_code === 'ALLERGEN_CONFLICT' ||
-          guard.error_code === 'DIET_VIOLATION' ||
-          guard.error_code === 'RESTAURANT_CLOSED'
-        ) {
+        if (POLICY_REFUSAL_CODES.has(guard.error_code)) {
           hadPolicyRefusal = true;
         }
         responseParts.push({
@@ -289,19 +434,27 @@ export async function runAgentTurn(params: {
         continue;
       }
 
-      const rawResult = await mcp.callTool(fc.name, guard.args);
-      const rawText = rawResult.content.find((c) => c.type === 'text')?.text;
-      const parsed = parseToolJson(rawText);
-      const { sanitized } = sanitizeToolPayload(parsed);
+      let rawResult: Awaited<ReturnType<McpClientLike['callTool']>>;
+      try {
+        rawResult = await mcp.callTool(fc.name, guard.args);
+      } catch (err) {
+        if (fc.name !== 'place_order' && !hasChanges(done)) {
+          session.constraints = constraintsBefore;
+          throw err;
+        }
+        logFailure(`tool call ${fc.name} got no answer`, err);
+        toolCalls.push({ name: fc.name, args: guard.args, ok: false, error_code: 'NO_RESPONSE' });
+        // The confirmation stays: it is single-use on the server, so a repeat cannot order twice.
+        finalReply =
+          fc.name === 'place_order' ? PLACE_ORDER_UNKNOWN_REPLY : buildFactualReply(session, done);
+        break steps;
+      }
+      const sanitized = toolResultPayload(rawResult);
 
       if (rawResult.isError) {
         const errObj = (sanitized ?? {}) as Record<string, unknown>;
         const errCode = typeof errObj.error_code === 'string' ? errObj.error_code : 'TOOL_ERROR';
-        if (
-          errCode === 'ALLERGEN_CONFLICT' ||
-          errCode === 'DIET_VIOLATION' ||
-          errCode === 'RESTAURANT_CLOSED'
-        ) {
+        if (POLICY_REFUSAL_CODES.has(errCode)) {
           hadPolicyRefusal = true;
         }
         toolCalls.push({
@@ -316,9 +469,20 @@ export async function runAgentTurn(params: {
           args: guard.args,
           ok: true,
         });
+        const orderBefore = session.lastOrder;
         updateSessionFromToolResult(session, fc.name, sanitized);
-        if (fc.name === 'place_order') {
-          orderPlacedThisTurn = true;
+        if (fc.name === 'add_to_cart') {
+          done.cartChanged = true;
+        } else if (fc.name === 'preview_order') {
+          done.previewMade = true;
+        } else if (fc.name === 'place_order') {
+          done.orderPlaced = true;
+          done.placedOrder = session.lastOrder !== orderBefore ? session.lastOrder : null;
+        } else if (fc.name === 'cancel_order') {
+          const cancelled = sanitized as Partial<Order> | null;
+          if (cancelled && typeof cancelled === 'object' && cancelled.status === 'CANCELLED') {
+            done.cancelledOrder = cancelled as Order;
+          }
         }
       }
 
@@ -348,6 +512,14 @@ export async function runAgentTurn(params: {
         ? `Your order total is ₹${session.pendingConfirmation.total_inr} (ETA ${session.pendingConfirmation.eta_minutes} mins). Please confirm if you'd like me to place it.`
         : 'Could you please clarify your request?';
   }
+
+  // The budget does not block an order; the user is told by how much a new preview is over it.
+  if (done.previewMade || patch.max_total !== undefined) {
+    const remark = budgetRemark(session);
+    if (remark) finalReply = `${finalReply}\n\n${remark}`;
+  }
+
+  const orderPlacedThisTurn = done.orderPlaced;
 
   let phase: AgentPhase = 'idle';
   if (orderPlacedThisTurn) {
