@@ -1324,3 +1324,145 @@ describe('review round 1', () => {
     });
   });
 });
+
+describe('N7: the model gives an empty answer after something was done', () => {
+  const EMPTY: LlmStep[] = [{ text: '' }, { text: '   ' }, {}];
+
+  async function each(run: (empty: LlmStep) => Promise<AgentChatResponse>, check: (res: AgentChatResponse) => void) {
+    for (const empty of EMPTY) {
+      const res = await run(empty);
+      expect(res.reply).not.toMatch(/how else can i help/i);
+      expect(res.reply).not.toMatch(/could not finish/i);
+      check(res);
+    }
+  }
+
+  it('says the order was placed', async () => {
+    await each(
+      async (empty) => {
+        const session = newSession('n7-place');
+        session.pendingConfirmation = PREVIEW;
+        const { mcp } = makeMcp({ place_order: () => ok(ORDER) }, CART);
+        const { llm } = makeLlm([call('place_order', { confirmation_id: PREVIEW.confirmation_id }), empty]);
+        const res = await runAgentTurn({ session, message: 'yes', mcp, llm });
+        expect(session.history.at(-1)?.content).toBe(res.reply);
+        return res;
+      },
+      (res) => {
+        expect(res.reply).toMatch(/order was placed/i);
+        expect(res.reply).toContain(ORDER.id);
+        expect(res.reply).toContain('₹555');
+        expect(res.state.phase).toBe('ordered');
+      },
+    );
+  });
+
+  it('says the order was cancelled', async () => {
+    await each(
+      async (empty) => {
+        const session = newSession('n7-cancel');
+        session.lastOrder = ORDER;
+        const { mcp } = makeMcp({ cancel_order: () => ok({ ...ORDER, status: 'CANCELLED' }) });
+        const { llm } = makeLlm([call('cancel_order', { order_id: ORDER.id }), empty]);
+        return runAgentTurn({ session, message: 'cancel my order', mcp, llm });
+      },
+      (res) => {
+        expect(res.reply).toMatch(/was cancelled/i);
+        expect(res.reply).toContain(ORDER.id);
+        expect(res.state.order?.status).toBe('CANCELLED');
+      },
+    );
+  });
+
+  it('says what is in the cart after an add', async () => {
+    await each(
+      async (empty) => {
+        const session = newSession('n7-add');
+        const { mcp } = makeMcp({ add_to_cart: () => ok(CART) });
+        const { llm } = makeLlm([call('add_to_cart', { dish_id: DISH.id, quantity: 2 }), empty]);
+        return runAgentTurn({ session, message: 'add two paneer biryani', mcp, llm });
+      },
+      (res) => {
+        expect(res.reply).toContain('2 x Paneer Biryani');
+        expect(res.reply).toContain('₹555');
+        expect(res.reply).toMatch(/nothing has been ordered/i);
+      },
+    );
+  });
+
+  it('shows the preview after a preview', async () => {
+    await each(
+      async (empty) => {
+        const session = newSession('n7-preview');
+        const { mcp } = makeMcp({ preview_order: () => ok(PREVIEW) }, CART);
+        const { llm } = makeLlm([call('preview_order'), empty]);
+        return runAgentTurn({ session, message: 'show me the total', mcp, llm });
+      },
+      (res) => {
+        expect(res.reply.match(/₹555/g)).toHaveLength(1);
+        expect(res.reply).toMatch(/confirm/i);
+        expect(res.state.phase).toBe('confirming');
+      },
+    );
+  });
+
+  it('keeps the old default when nothing was done', async () => {
+    const session = newSession('n7-nothing');
+    const { mcp } = makeMcp({ search_restaurants: () => ok({ restaurants: [] }) });
+    const { llm } = makeLlm([call('search_restaurants'), { text: '' }]);
+
+    const res = await runAgentTurn({ session, message: 'find a dosa place', mcp, llm });
+
+    expect(res.reply).toBe('How else can I help with your order?');
+  });
+
+  it('still starts with "I could not finish my answer" when the model fails', async () => {
+    const session = newSession('n7-fail');
+    const { mcp } = makeMcp({ add_to_cart: () => ok(CART) });
+    const { llm } = makeLlm([call('add_to_cart', { dish_id: DISH.id, quantity: 2 }), new Error('503')]);
+
+    const res = await runAgentTurn({ session, message: 'add two paneer biryani', mcp, llm });
+
+    expect(res.reply).toMatch(/^I could not finish my answer/);
+  });
+});
+
+describe('N11 over HTTP: a cart or cancel call that got no answer', () => {
+  it.each([
+    ['add_to_cart', { dish_id: DISH.id, quantity: 1 }, /cart panel/i],
+    ['cancel_order', { order_id: ORDER.id }, /order panel/i],
+  ] as Array<[string, Record<string, unknown>, RegExp]>)(
+    '%s that throws answers 200 with "do not know whether", not 500',
+    async (tool, args, panel) => {
+      const secret = 'test-secret';
+      const store = new SessionStore();
+      const session = store.getOrCreate(PROFILE.user_id, 'n11', PROFILE);
+      session.dishesById.set(DISH.id, DISH);
+      const { mcp } = makeMcp({
+        [tool]: () => {
+          throw new Error('socket hang up');
+        },
+      });
+      const app = createAgentApp({
+        jwtSecret: secret,
+        sessionStore: store,
+        fetchProfile: async () => PROFILE,
+        createLlm: () => makeLlm([call(tool, args)]).llm,
+        createMcp: async () => mcp,
+      });
+      const token = await signJwt({ sub: PROFILE.user_id, email: PROFILE.email, role: 'user' }, { secret });
+
+      const res = await app.request('/agent/chat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ session_id: 'n11', message: 'please do that for me' }),
+      });
+
+      expect(res.status).toBe(200);
+      const json = (await res.json()) as AgentChatResponse;
+      expect(json.reply).toMatch(/do not know whether/i);
+      expect(json.reply).toMatch(panel);
+      expect(json.tool_calls).toEqual([expect.objectContaining({ name: tool, ok: false, error_code: 'NO_RESPONSE' })]);
+    },
+  );
+});

@@ -151,6 +151,33 @@ describe('platform fixes: API', () => {
       }
     });
 
+    it('N10 takes the last city name as the city and ignores one that is part of a name', async () => {
+      const accepted = [
+        { default_city: 'Bengaluru', default_address: 'Delhi Public School Road, Whitefield' },
+        { default_city: 'Bengaluru', default_address: '4 Mumbai House, Chennai Street, Bengaluru 560001' },
+        { default_city: 'Mumbai', default_address: 'MG Road Mumbai' },
+        { default_city: 'Mumbai', default_address: 'Bandra West, Mumbai - 400050' },
+        { default_city: 'Delhi', default_address: 'Hyderabad House, New Delhi' },
+        { default_city: 'Pune', default_address: 'Near Bombay Bakery, FC Road' },
+      ];
+      for (const extra of accepted) {
+        expect((await register(extra)).status, JSON.stringify(extra)).toBe(201);
+      }
+
+      const refused = [
+        { default_city: 'Hyderabad', default_address: 'Hyderabad House, New Delhi', named: 'Delhi' },
+        { default_city: 'Bengaluru', default_address: 'MG Road Mumbai', named: 'Mumbai' },
+        { default_city: 'Bengaluru', default_address: 'Bengaluru Bakery, Bandra West, Mumbai 400050', named: 'Mumbai' },
+      ];
+      for (const { named, ...extra } of refused) {
+        const res = await register(extra);
+        expect(res.status, JSON.stringify(extra)).toBe(400);
+        const { error } = await res.json();
+        expect(error.message).toContain(named);
+        expect(error.message).toContain(extra.default_city);
+      }
+    });
+
     it('applies the same address rule to profile updates', async () => {
       const headers = await newUser();
       const put = (body: unknown) =>
@@ -328,6 +355,29 @@ describe('B1 audio sent to the speech provider', () => {
     const logged = log.mock.calls.flat().join(' ');
     expect(logged).toContain('req_123');
     expect(logged).not.toContain('test-key');
+  });
+
+  it.each([
+    ['a page that is not JSON', '<html>secret upstream page</html>'],
+    ['JSON that is not an object', 'null'],
+  ])('N13 answers a 200 with %s with 502 and the plain message, logging the status only', async (_name, body) => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const { fetchImpl } = capture(() => new Response(body, { status: 200 }));
+
+    const err = await transcribeWithSarvam({
+      file: new File([new Uint8Array([1, 2, 3])], 'recording.webm', { type: 'audio/webm' }),
+      apiKey: 'test-key',
+      fetchImpl,
+    }).catch((e: unknown) => e);
+
+    expect(err).toBeInstanceOf(AppError);
+    expect((err as AppError).status).toBe(502);
+    expect((err as AppError).message).toBe(
+      'Could not transcribe the recording. Please try again or type your message.',
+    );
+    const logged = log.mock.calls.flat().join(' ');
+    expect(logged).toContain('200');
+    expect(logged).not.toMatch(/secret|html|null|test-key/);
   });
 
   it('answers an unreachable provider with 502 and the same plain message', async () => {
