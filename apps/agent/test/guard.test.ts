@@ -142,6 +142,21 @@ const CONFIRMATION_EXAMPLES: Array<[string, Reading]> = [
   ['no, cancel it', 'cancel'],
   ['theek hai cancel', 'cancel'],
   ['cancel kar do, nahi chahiye', 'cancel'],
+  ['mat cancel karo', 'neither'],
+  ['order mat cancel karo', 'neither'],
+  ['mat order cancel karo', 'neither'],
+  ['nahi cancel kar do', 'cancel'],
+  ['mat karo, cancel kar do', 'cancel'],
+
+  // A "no" before an order answers something else; a "nahi" or "mat" inside it cancels
+  ['no, order kar do', 'neither'],
+  ['nahi, order kar do', 'neither'],
+  ['nahi order kar do', 'neither'],
+  ['haan nahi order kar do', 'neither'],
+  ['no, kar do', 'neither'],
+  ['order nahi karo', 'cancel'],
+  ['nahi, mat karo', 'cancel'],
+  ['no, mat order karo', 'cancel'],
 
   // A "no" next to a wish is not cancelling; a negated wish is
   ['no i want it', 'neither'],
@@ -398,6 +413,59 @@ const LIMIT_EXAMPLES: Array<[string, Limits]> = [
   ['no, no egg', { allergens: ['egg'] }],
   ['no, egg allergy', { allergens: ['egg'] }],
 
+  // Every allergen up to the end of the sentence, whatever stands between
+  ['I am allergic to just peanuts', { allergens: ['peanut'] }],
+  ['allergic to nothing but peanuts', { allergens: ['peanut'] }],
+  ['allergic to many things but mainly peanuts', { allergens: ['peanut'] }],
+  ['allergic to all but especially prawns', { allergens: ['shellfish'] }],
+  ['allergic to not only peanuts but dairy', { allergens: ['dairy', 'peanut'] }],
+  ['allergic to peanuts, not to mention dairy', { allergens: ['dairy', 'peanut'] }],
+  ['allergic to peanuts and when I eat eggs I get sick', { allergens: ['egg', 'peanut'] }],
+  ['allergic to peanuts in any form or dairy', { allergens: ['dairy', 'peanut'] }],
+  ['allergic to peanuts, I want you to remember dairy', { allergens: ['dairy', 'peanut'] }],
+  ['allergic to peanuts but I love cheese', { allergens: ['dairy', 'peanut'] }],
+  ['no need for dairy', { allergens: ['dairy'] }],
+  ['no need to add cheese', { allergens: ['dairy'] }],
+  ['no more dairy for me', { allergens: ['dairy'] }],
+  ['I no longer eat dairy', { allergens: ['dairy'] }],
+  ['no I have dairy issues', { allergens: ['dairy'] }],
+  ['no pizza with extra cheese', { allergens: ['dairy'] }],
+  ['no butter or extra cheese', { allergens: ['dairy'] }],
+  ['no paneer chahiye', { allergens: ['dairy'] }],
+  ['no onions, garlic, or anything with peanuts', { allergens: ['peanut'] }],
+  ['avoid dishes you add cheese to', { allergens: ['dairy'] }],
+  // The user clears a food or asks for it
+  ['allergic to peanuts but paneer is fine', { allergens: ['peanut'] }],
+  ['allergic to peanuts but dairy and soy are fine', { allergens: ['peanut'] }],
+  ['allergic to peanuts, not dairy', { allergens: ['peanut'] }],
+  ['avoid peanuts not dairy', { allergens: ['peanut'] }],
+  ['allergic to peanuts but I want paneer', { allergens: ['peanut'] }],
+  ['allergic to peanuts but can eat dairy', { allergens: ['peanut'] }],
+  ['allergic to nuts, add paneer tikka, egg curry and naan', { allergens: ['peanut', 'tree_nut'] }],
+  ['peanut allergy, any paneer dishes?', { allergens: ['peanut'] }],
+  ['allergic to peanuts, paneer tikka please', { allergens: ['peanut'] }],
+  ['allergic to peanuts, dairy se allergy nahi hai', { allergens: ['peanut'] }],
+  ['mujhe peanut se allergy hai, paneer chahiye', { allergens: ['peanut'] }],
+  ['allergic to peanuts. Paneer tikka for two', { allergens: ['peanut'] }],
+  ['no onions extra cheese', {}],
+  ['no onions please add cheese', {}],
+  ['no onion in my paneer tikka', {}],
+  ['dont have time order paneer', {}],
+  // A request that leaves the food out, or adds it to the allergies, clears nothing
+  ['allergic to peanuts, add dairy to my allergies', { allergens: ['dairy', 'peanut'] }],
+  ['allergic to peanuts and I want dairy removed', { allergens: ['dairy', 'peanut'] }],
+  ['allergic to peanuts please add dairy too', { allergens: ['dairy', 'peanut'] }],
+  ['no I want paneer without egg', { allergens: ['egg'] }],
+  // More ways to name an allergy
+  ['seafood allergy', { allergens: ['shellfish'] }],
+  ['peanuts make me sick', { allergens: ['peanut'] }],
+  ['eating eggs makes me very sick', { allergens: ['egg'] }],
+  ["peanuts don't make me sick", {}],
+  ['do not order peanuts', { allergens: ['peanut'] }],
+  ["don't order yet, show me paneer", {}],
+  ['peanuts are not allowed', { allergens: ['peanut'] }],
+  ['paneer is not bad', {}],
+
   // B6 and dish requests: diet
   ['I am eggetarian', { diet: 'egg' }],
   ['actually I am vegetarian', { diet: 'veg' }],
@@ -429,6 +497,20 @@ const LIMIT_EXAMPLES: Array<[string, Limits]> = [
   ['no meat please', { diet: 'veg' }],
   ['I eat meat', {}],
   ['non-veg nahi khata', { diet: 'veg' }],
+  // Any negating or avoiding word before "non-veg" or "meat" means veg
+  ['I avoid non veg', { diet: 'veg' }],
+  ['I quit non veg', { diet: 'veg' }],
+  ['nothing non veg', { diet: 'veg' }],
+  ['not interested in non veg', { diet: 'veg' }],
+  ['I gave up meat', { diet: 'veg' }],
+  ['stay away from meat', { diet: 'veg' }],
+  ['no egg, meat', { diet: 'veg', allergens: ['egg'] }],
+  ['non veg is not allowed', { diet: 'veg' }],
+  ["I don't mind non veg", { dish_diet: 'nonveg' }],
+  ['no I want non veg', { dish_diet: 'nonveg' }],
+  ['no onion nonveg biryani', { dish_diet: 'nonveg' }],
+  ['not too spicy nonveg biryani', { dish_diet: 'nonveg' }],
+  ['not veg, nonveg', { dish_diet: 'nonveg' }],
   ['I am vegan', { diet: 'veg', allergens: ['dairy'] }],
   ["I'm not a vegan", {}],
   ['I am vegitarian', { diet: 'veg' }],
@@ -535,6 +617,12 @@ const LIMIT_EXAMPLES: Array<[string, Limits]> = [
   ['max 10 pieces', {}],
   ['up to 50 people', {}],
   ['up to 150 guests', {}],
+  ['under 150 guests', {}],
+  ['under 150 log', {}],
+  ['under 150 persons', {}],
+  ['under 150 plates', {}],
+  ['under 300 per person', { max_total: 300 }],
+  ['under 300 20 plates', { max_total: 300 }],
   ['max 80', {}],
   ['max ₹80', { max_total: 80 }],
   ['not more than 350', { max_total: 350 }],
@@ -559,6 +647,31 @@ describe('extractTurnConstraints', () => {
     if (patch.max_total !== undefined) got.max_total = patch.max_total;
     if (patch.max_eta !== undefined) got.max_eta = patch.max_eta;
     expect(got).toEqual(expected);
+  });
+
+  // The rule itself: only words that clear a food or ask for it may let an allergen through,
+  // so no row of common words between the two may hide it.
+  it('blocks the allergen after any two common words', () => {
+    const heads = ['allergic to', 'I have an allergy to', 'no', 'without', 'avoid', 'exclude'];
+    const words = (
+      'nothing but all many things mainly especially even the a any some every more less need like love eat have me us you they my ' +
+      'to for of with and or from at is are be was really very also too so please could should would will do food dishes stuff items ' +
+      'anything everything which this raw fresh spicy fried cooked today always never fine much lots biryani because when if just only add order'
+    ).split(' ');
+    const hidden: string[] = [];
+    for (const head of heads) {
+      for (const first of ['', ...words]) {
+        for (const second of ['', ...words]) {
+          const message = `${head} ${first} ${second} peanuts`.replace(/ +/g, ' ');
+          if (!extractTurnConstraints(message).allergens?.includes('peanut')) hidden.push(message);
+        }
+      }
+    }
+    // What is left asks for the food: "no ... add peanuts", "no just peanuts", "no biryani but with peanuts"
+    const asks = /\b(add|order)( (me|us|a|the|my|some|any|to|of|with|and|or|more|just|only|also|please|have|eat|fresh|spicy|biryani|fried))? peanuts$|^no just( biryani)? peanuts$|(fine|ok) with peanuts$/;
+    expect(words.length).toBeGreaterThanOrEqual(60);
+    expect(hidden.filter((message) => !asks.test(message))).toEqual([]);
+    expect(hidden.filter((message) => message.startsWith('allergic to') && !/biryani (add|order) /.test(message))).toEqual([]);
   });
 
   it('has at least 25 examples', () => {
