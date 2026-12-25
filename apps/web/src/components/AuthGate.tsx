@@ -1,5 +1,11 @@
 import { useState, type FormEvent } from 'react';
-import type { Allergen, AuthResponse, City, Diet } from '@twiggy/shared';
+import {
+  CITY_DEFAULT_COORDS,
+  type Allergen,
+  type AuthResponse,
+  type City,
+  type Diet,
+} from '@twiggy/shared';
 import { apiClient } from '../api/client';
 
 const CITIES: City[] = ['Bengaluru', 'Mumbai', 'Delhi', 'Hyderabad', 'Chennai', 'Pune'];
@@ -26,9 +32,16 @@ export function AuthGate({ onAuthenticated }: AuthGateProps) {
   const [city, setCity] = useState<City>('Bengaluru');
   const [diet, setDiet] = useState<Diet>('veg');
   const [allergens, setAllergens] = useState<Allergen[]>([]);
-  const [address, setAddress] = useState('Indiranagar, Bengaluru');
+  const [address, setAddress] = useState(CITY_DEFAULT_COORDS.Bengaluru.address);
+  const [addressTyped, setAddressTyped] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+
+  function chooseCity(next: City) {
+    setCity(next);
+    // An address in another city would be refused, so follow the city unless the user typed one.
+    if (!addressTyped) setAddress(CITY_DEFAULT_COORDS[next].address);
+  }
 
   function toggleAllergen(a: Allergen) {
     setAllergens((prev) => (prev.includes(a) ? prev.filter((x) => x !== a) : [...prev, a]));
@@ -123,7 +136,7 @@ export function AuthGate({ onAuthenticated }: AuthGateProps) {
               <div className="form-row">
                 <label>
                   City
-                  <select value={city} onChange={(e) => setCity(e.target.value as City)}>
+                  <select value={city} onChange={(e) => chooseCity(e.target.value as City)}>
                     {CITIES.map((c) => (
                       <option key={c} value={c}>
                         {c}
@@ -149,7 +162,10 @@ export function AuthGate({ onAuthenticated }: AuthGateProps) {
                 <input
                   type="text"
                   value={address}
-                  onChange={(e) => setAddress(e.target.value)}
+                  onChange={(e) => {
+                    setAddress(e.target.value);
+                    setAddressTyped(e.target.value.trim() !== '');
+                  }}
                   required
                 />
               </label>

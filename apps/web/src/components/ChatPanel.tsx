@@ -11,8 +11,19 @@ export interface ChatMessageItem {
 interface ChatPanelProps {
   messages: ChatMessageItem[];
   sending: boolean;
-  onSend: (text: string) => void;
+  /** Something else is waiting for the server (a cart change): nothing can be sent meanwhile. */
+  disabled?: boolean;
+  /** Resolves to false when the message was not delivered; the text then goes back into the input. */
+  onSend: (text: string) => Promise<boolean> | void;
   token?: string;
+}
+
+const RECORDING_TYPES = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4'];
+
+/** The first type this browser can record; undefined leaves the choice to the browser. */
+export function pickRecordingType(): string | undefined {
+  if (typeof MediaRecorder === 'undefined') return undefined;
+  return RECORDING_TYPES.find((type) => MediaRecorder.isTypeSupported(type));
 }
 
 const QUICK_PROMPTS = [
@@ -21,7 +32,14 @@ const QUICK_PROMPTS = [
   'Make it two',
 ];
 
-export function ChatPanel({ messages, sending, onSend, token }: ChatPanelProps) {
+export function ChatPanel({
+  messages,
+  sending,
+  disabled = false,
+  onSend,
+  token,
+}: ChatPanelProps) {
+  const blocked = sending || disabled;
   const [input, setInput] = useState('');
   const [recording, setRecording] = useState(false);
   const [transcribing, setTranscribing] = useState(false);
@@ -32,6 +50,13 @@ export function ChatPanel({ messages, sending, onSend, token }: ChatPanelProps) 
   const stopTimerRef = useRef<number | null>(null);
   const startedAtRef = useRef<number>(0);
   const lastSpokenIdRef = useRef<string | null>(null);
+  const listRef = useRef<HTMLDivElement | null>(null);
+
+  // The list scrolls inside the panel, so the newest message has to be brought into view.
+  useEffect(() => {
+    const list = listRef.current;
+    if (list) list.scrollTop = list.scrollHeight;
+  }, [messages, sending]);
 
   useEffect(() => {
     if (!speakReplies || typeof window === 'undefined' || !('speechSynthesis' in window)) {
@@ -69,12 +94,8 @@ export function ChatPanel({ messages, sending, onSend, token }: ChatPanelProps) 
     }
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      const mimeType =
-        typeof MediaRecorder !== 'undefined' &&
-        MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
-          ? 'audio/webm;codecs=opus'
-          : 'audio/webm';
-      const recorder = new MediaRecorder(stream, { mimeType });
+      const mimeType = pickRecordingType();
+      const recorder = new MediaRecorder(stream, mimeType ? { mimeType } : undefined);
       chunksRef.current = [];
       startedAtRef.current = Date.now();
       recorderRef.current = recorder;
@@ -90,7 +111,7 @@ export function ChatPanel({ messages, sending, onSend, token }: ChatPanelProps) 
         stream.getTracks().forEach((t) => t.stop());
         setRecording(false);
         const durationSec = (Date.now() - startedAtRef.current) / 1000;
-        const blob = new Blob(chunksRef.current, { type: mimeType });
+        const blob = new Blob(chunksRef.current, { type: mimeType ?? recorder.mimeType });
         if (blob.size === 0) return;
         if (!token) {
           setVoiceError('Please log in before using voice transcription.');
@@ -124,17 +145,18 @@ export function ChatPanel({ messages, sending, onSend, token }: ChatPanelProps) 
     }
   }
 
-  function handleSubmit(e: FormEvent) {
+  async function handleSubmit(e: FormEvent) {
     e.preventDefault();
     const trimmed = input.trim();
-    if (!trimmed || sending) return;
+    if (!trimmed || blocked) return;
     setInput('');
-    onSend(trimmed);
+    const delivered = await onSend(trimmed);
+    if (delivered === false) setInput((prev) => prev || trimmed);
   }
 
   return (
     <section className="chat-panel" aria-label="Chat">
-      <div className="message-list">
+      <div className="message-list" ref={listRef}>
         {messages.length === 0 && (
           <div className="empty-chat">
             <p>Ask Twiggy Genie to find a meal, check allergens, or manage your cart.</p>
@@ -144,7 +166,7 @@ export function ChatPanel({ messages, sending, onSend, token }: ChatPanelProps) 
                   key={q}
                   type="button"
                   className="chip-btn"
-                  disabled={sending}
+                  disabled={blocked}
                   onClick={() => onSend(q)}
                 >
                   {q}
@@ -185,7 +207,7 @@ export function ChatPanel({ messages, sending, onSend, token }: ChatPanelProps) 
           type="button"
           className={`chip-btn mic-btn${recording ? ' recording' : ''}`}
           onClick={toggleMic}
-          disabled={sending || transcribing}
+          disabled={blocked || transcribing}
           aria-label={recording ? 'Stop recording' : 'Start voice input'}
           title={recording ? 'Stop recording' : 'Speak order (max 25s)'}
         >
@@ -206,10 +228,10 @@ export function ChatPanel({ messages, sending, onSend, token }: ChatPanelProps) 
           value={input}
           onChange={(e) => setInput(e.target.value)}
           placeholder="What would you like to eat?"
-          disabled={sending}
+          disabled={blocked}
           aria-label="Chat message"
         />
-        <button type="submit" className="primary-btn" disabled={sending || !input.trim()}>
+        <button type="submit" className="primary-btn" disabled={blocked || !input.trim()}>
           Send
         </button>
       </form>
