@@ -482,18 +482,19 @@ function isCleared(text: Text, i: number, start: number, head: AvoidHead): boole
 }
 
 /** The items after the first comma of "no onions, garlic or peanuts": only while each is an allergen or one other word. */
-function addPlainList(text: Text, start: number, end: number, found: Set<Allergen>): void {
+function addPlainList(text: Text, start: number, end: number, found: Set<Allergen>, isPreparedToo = false): void {
   let item: string[] = [];
   for (let i = start; i <= end; i++) {
     // From here on the list was read before
-    if (item.length === 0 && isReadBefore(text, `list ${i} ${end}`)) return;
+    if (item.length === 0 && isReadBefore(text, `list ${i} ${end} ${isPreparedToo}`)) return;
     const token = i < end ? text.tokens[i] : '.';
     if (token !== '.' && token !== ',' && !LIST_JOIN.has(token)) {
       item.push(token);
       continue;
     }
     // "anything with egg"; a bare "with cheese" asks for it
-    const words = item.filter((t, at) => !LIST_LINK.has(t) && !(t === 'with' && item[at - 1] === 'anything'));
+    // After an avoided food also "roasted peanuts"; else "fried paneer" may be the order
+    const words = item.filter((t, at) => !LIST_LINK.has(t) && !(isPreparedToo && isPreparation(item, at)) && !(t === 'with' && item[at - 1] === 'anything'));
     const allergens = words.map(allergensOfWord);
     if (words.length > 0 && allergens.every((a) => a.length > 0)) {
       for (const allergen of allergens.flat()) found.add(allergen);
@@ -527,6 +528,18 @@ const DISH_HOLDS = new Set(['with', 'containing', 'contains', 'has', 'have', 'ha
 const HOW_IT_IS = new Set([
   'spicy', 'oily', 'cold', 'hot', 'sweet', 'heavy', 'salty', 'greasy', 'dry', 'soggy', 'mild', 'big', 'small', 'large',
 ]);
+/** How a food is prepared, which does not matter to who avoids it: "can't eat boiled eggs". */
+const PREPARED = new Set([
+  'boiled', 'raw', 'uncooked', 'cooked', 'fried', 'roasted', 'toasted', 'grilled', 'baked', 'steamed', 'poached', 'scrambled', 'melted',
+  'grated', 'shredded', 'sliced', 'diced', 'chopped', 'minced', 'crushed', 'ground', 'powdered', 'salted', 'unsalted', 'dried', 'fresh', 'plain',
+]);
+/** Only before a word of PREPARED: "hard boiled", "freshly grated". */
+const HOW_PREPARED = new Set(['hard', 'soft', 'half', 'deep', 'pan', 'dry', 'freshly', 'finely']);
+
+function isPreparation(tokens: string[], i: number): boolean {
+  return PREPARED.has(tokens[i]) || (HOW_PREPARED.has(tokens[i]) && PREPARED.has(tokens[i + 1]));
+}
+
 const DEGREE = new Set(['too', 'so', 'very', 'really', 'that', 'extra', 'overly']);
 
 /**
@@ -553,7 +566,7 @@ function addAvoidedObjects(text: Text, start: number, found: Set<Allergen>): voi
       }
     }
     // "do not make it with paneer", "don't add onion or with cheese"
-    const isLink = () => OBJECT_LINK.has(tokens[i]) || PERSON_WORDS.has(tokens[i]) ||
+    const isLink = () => OBJECT_LINK.has(tokens[i]) || PERSON_WORDS.has(tokens[i]) || isPreparation(tokens, i) ||
       (tokens[i] === 'with' && (tokens[i - 1] === 'it' || /^(or|ya|nor)$/.test(join)));
     while (isLink()) i += 1;
 
@@ -562,11 +575,11 @@ function addAvoidedObjects(text: Text, start: number, found: Set<Allergen>): voi
     if (isHolder || (isFood(tokens[i]) && allergens[i].length === 0)) {
       const holds = isHolder ? HOLDS : DISH_HOLDS;
       let at = i + 1;
-      while (!isEnd(at) && !endsClause(tokens[at]) && !isJoin(tokens[at]) && !HOW_IT_IS.has(tokens[at])) {
+      while (!isEnd(at) && !endsClause(tokens[at]) && !isJoin(tokens[at]) && tokens[at] !== 'so' && !HOW_IT_IS.has(tokens[at])) {
         const isInside = holds.has(tokens[at]) || (tokens[at] === 'in' && /^(cooked|fried|made)$/.test(tokens[at - 1]));
         if (isInside || (isHolder && at === i + 1 && allergens[at].length > 0)) {
           i = isInside ? at + 1 : at;
-          while (OBJECT_LINK.has(tokens[i]) || HOLDS.has(tokens[i])) i += 1;
+          while (OBJECT_LINK.has(tokens[i]) || HOLDS.has(tokens[i]) || isPreparation(tokens, i)) i += 1;
           if (allergens[i]?.length > 0) break;
         }
         at += 1;
@@ -589,7 +602,7 @@ function addAvoidedObjects(text: Text, start: number, found: Set<Allergen>): voi
 
     // On to the next item of the list
     while (!isEnd(i) && !endsClause(tokens[i]) && !isJoin(tokens[i]) && tokens[i] !== 'so') i += 1;
-    if (tokens[i] === ',') addPlainList(text, i + 1, text.nextStop[i], found);
+    if (tokens[i] === ',') addPlainList(text, i + 1, text.nextStop[i], found, hasAllergen);
     if (isEnd(i) || !isJoin(tokens[i])) return;
     join = tokens[i];
     i += 1;
@@ -1397,5 +1410,5 @@ export const WORD_LISTS: ReadonlyArray<ReadonlySet<string> | ReadonlyMap<string,
   COUNT_LIMIT_BEFORE, LIMIT_BEFORE, LIMIT_AFTER, NOT_A_NOUN, TIME_LIMIT_BEFORE, TIME_LIMIT_AFTER,
   BETWEEN_LIMIT_AND_NUMBER, MINUTE_WORDS, NOT_MONEY_UNITS, CITY_STYLE_WORDS, PLACE_BEFORE, CANCEL_PHRASES,
   CANCEL_FILLER, FAR_REACHING,
-  OBJECT_LINK, FOOD_HOLDERS, HOLDS, DISH_HOLDS, HOW_IT_IS, DEGREE,
+  OBJECT_LINK, FOOD_HOLDERS, HOLDS, DISH_HOLDS, HOW_IT_IS, DEGREE, PREPARED, HOW_PREPARED,
 ];
