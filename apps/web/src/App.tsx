@@ -7,7 +7,7 @@ import type {
   OrderStatus,
   UserProfile,
 } from '@twiggy/shared';
-import { apiClient, type AgentConstraintState } from './api/client';
+import { ApiError, apiClient, type AgentConstraintState } from './api/client';
 import { AuthGate } from './components/AuthGate';
 import { CartOrderSidebar } from './components/CartOrderSidebar';
 import { ChatPanel, type ChatMessageItem } from './components/ChatPanel';
@@ -28,18 +28,48 @@ const STATUS_STEP: Record<OrderStatus, number> = {
   CANCELLED: 4,
 };
 
+interface OrderPanel {
+  shown: Order | null;
+  /** The latest copy of every order seen since sign-in, so that an old copy is recognised. */
+  seen: Record<string, Order>;
+}
+
+const NO_ORDERS: OrderPanel = { shown: null, seen: {} };
+
 /**
- * The order to show when `next` arrives while `shown` is in the panel. Any answer can be an old
- * copy, so an order's status never goes back, a finished order stays as it ended, and an older
- * order never replaces a newer one.
+ * The later of two copies of one order. Any answer can be an old copy, so a status never goes
+ * back and a finished order stays as it ended.
+ */
+function laterCopy(known: Order | undefined, next: Order): Order {
+  if (!known) return next;
+  if (!isRunning(known) && known.status !== next.status) return known;
+  return STATUS_STEP[next.status] < STATUS_STEP[known.status] ? known : next;
+}
+
+/**
+ * The order to show when `next` arrives while `shown` is in the panel. A finished order never
+ * hides a running one; otherwise an older order never replaces a newer one.
  */
 function latestOrder(shown: Order | null, next: Order): Order {
-  if (!shown) return next;
-  if (shown.id !== next.id) {
-    return Date.parse(next.created_at) < Date.parse(shown.created_at) ? shown : next;
-  }
-  if (!isRunning(shown) && shown.status !== next.status) return shown;
-  return STATUS_STEP[next.status] < STATUS_STEP[shown.status] ? shown : next;
+  if (!shown || shown.id === next.id) return next;
+  if (isRunning(shown) !== isRunning(next)) return isRunning(next) ? next : shown;
+  return Date.parse(next.created_at) < Date.parse(shown.created_at) ? shown : next;
+}
+
+function withOrder({ shown, seen }: OrderPanel, copy: Order): OrderPanel {
+  const next = laterCopy(seen[copy.id], copy);
+  return { shown: latestOrder(shown, next), seen: { ...seen, [next.id]: next } };
+}
+
+/** Takes over an order list, newest first. Finished orders in it only update what is known. */
+function withOrderList({ shown, seen }: OrderPanel, list: Order[]): OrderPanel {
+  const orders = list.map((copy) => laterCopy(seen[copy.id], copy));
+  const current = orders.find((o) => o.id === shown?.id) ?? shown;
+  const running = orders.find(isRunning);
+  return {
+    shown: running ? latestOrder(current, running) : current,
+    seen: { ...seen, ...Object.fromEntries(orders.map((o) => [o.id, o])) },
+  };
 }
 
 function messageOf(err: unknown, fallback: string): string {
@@ -51,10 +81,13 @@ export function App() {
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [sessionId, setSessionId] = useState<string | undefined>(undefined);
   const [constraints, setConstraints] = useState<AgentConstraintState | null>(null);
+  // Goes up with every New Chat.
+  const [chatNumber, setChatNumber] = useState(0);
   const [messages, setMessages] = useState<ChatMessageItem[]>([]);
   const [cart, setCart] = useState<CartView | null>(null);
   const [pendingConfirmation, setPendingConfirmation] = useState<OrderPreview | null>(null);
-  const [order, setOrder] = useState<Order | null>(null);
+  const [orderPanel, setOrderPanel] = useState<OrderPanel>(NO_ORDERS);
+  const order = orderPanel.shown;
   const [sending, setSending] = useState(false);
   const [cartBusy, setCartBusy] = useState(false);
   const [resetting, setResetting] = useState(false);
@@ -73,7 +106,7 @@ export function App() {
   }
 
   function showOrder(next: Order) {
-    setOrder((shown) => latestOrder(shown, next));
+    setOrderPanel((panel) => withOrder(panel, next));
   }
 
   /** Reads the saved cart and the latest order that is still running from the server. */
@@ -93,13 +126,7 @@ export function App() {
       .listOrders(authToken)
       .then(({ orders }) => {
         if (epochRef.current !== epoch) return;
-        setOrder((shown) => {
-          // The shown order may have ended meanwhile, so it is updated before another one is taken.
-          const same = orders.find((o) => o.id === shown?.id);
-          const current = same ? latestOrder(shown, same) : shown;
-          const running = orders.find(isRunning);
-          return running ? latestOrder(current, running) : current;
-        });
+        setOrderPanel((panel) => withOrderList(panel, orders));
       })
       .catch(() => undefined);
   }
@@ -171,6 +198,8 @@ export function App() {
       return true;
     } catch (err) {
       if (epochRef.current !== epoch) return true;
+      // The session may already hold limits that the failed message stated.
+      if (err instanceof ApiError && err.sessionId) setSessionId(err.sessionId);
       // The text goes back into the input, and the turn may have changed something before it failed.
       setMessages((prev) => prev.filter((m) => m.id !== userMsg.id));
       setError(messageOf(err, 'Failed to reach agent'));
@@ -203,6 +232,7 @@ export function App() {
   async function handleResetChat() {
     if (!token || busy) return;
     const epoch = epochRef.current;
+    setChatNumber((n) => n + 1);
     if (sessionId) {
       // A message sent now would be wiped, and its answer would bring the old session back.
       setResetting(true);
@@ -231,7 +261,7 @@ export function App() {
     setConstraints(null);
     setCart(null);
     setPendingConfirmation(null);
-    setOrder(null);
+    setOrderPanel(NO_ORDERS);
   }
 
   if (!token || !profile) {
@@ -256,6 +286,7 @@ export function App() {
 
       <main className="main-grid">
         <ChatPanel
+          chatNumber={chatNumber}
           messages={messages}
           sending={sending}
           disabled={cartBusy || resetting}
