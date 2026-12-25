@@ -207,6 +207,53 @@ const CONFIRMATION_EXAMPLES: Array<[string, Reading]> = [
   ['yes, place the order for my friend', 'neither'],
   ['haan ji, order laga do lekin baad mein', 'neither'],
   ['order mat laga do', 'neither'],
+
+  // Any other symbol may turn the meaning, and filler alone completes nothing
+  ['ok 👎', 'neither'],
+  ['yes ❌', 'neither'],
+  ['confirm 🚫', 'neither'],
+  ['confirm ❓', 'neither'],
+  ['confirm？', 'neither'],
+  ['ok 🤔', 'neither'],
+  ['yes ⏳', 'neither'],
+  ['ok :(', 'neither'],
+  ['yes/no', 'cancel'],
+  ['yes 👍👎', 'neither'],
+  ['yes…', 'neither'],
+  ['order confirmed', 'neither'],
+  ['my order confirmed', 'neither'],
+  ['ok confirmed', 'neither'],
+  ['confirmed for me', 'neither'],
+  ['ok my order', 'neither'],
+  ['my order', 'neither'],
+  ['yes and', 'neither'],
+  ['confirm and', 'neither'],
+  ['yes the order', 'neither'],
+  ['ok now', 'neither'],
+  ['ok bhai', 'neither'],
+  ['confirm the total is over 2000', 'neither'],
+  ['looks good', 'neither'],
+  ['bilkul', 'neither'],
+  ['yes that order', 'neither'],
+  // Positive emoji and more ways to say "order it now"
+  ['yes 👍', 'confirm'],
+  ['yes 👍🏽', 'confirm'],
+  ['ok ✅', 'confirm'],
+  ['yes 🙏', 'confirm'],
+  ['haan ji 😊', 'confirm'],
+  ['yes - confirm', 'confirm'],
+  ['yes confirmed', 'confirm'],
+  ['bilkul, kar do', 'confirm'],
+  ['pakka, kar do', 'confirm'],
+  ['hanji', 'confirm'],
+  ['yess', 'confirm'],
+  ['looks good, place it', 'confirm'],
+  ['sounds good, confirm', 'confirm'],
+  ['Yes, I confirm this high value order', 'confirm'],
+  ['confirm my order', 'confirm'],
+  ['yes confirm it, thank you so much', 'confirm'],
+  ['ok please', 'confirm'],
+  ['theek hai ji', 'confirm'],
 ];
 
 describe('isExplicitConfirmation / isExplicitCancellation', () => {
@@ -325,6 +372,25 @@ const LIMIT_EXAMPLES: Array<[string, Limits]> = [
   ['not at all allergic to egg', {}],
   ['I dont have any food allergies, paneer is fine', {}],
   ['never had allergies', {}],
+  ['I am no longer allergic to soy', {}],
+  // Misspellings and other ways to leave something out
+  ['alergic to peanuts', { allergens: ['peanut'] }],
+  ['allergc to penuts', { allergens: ['peanut'] }],
+  ['alergy to milk', { allergens: ['dairy'] }],
+  ['mungfali se allergy hai', { allergens: ['peanut'] }],
+  ['nothing with peanuts please', { allergens: ['peanut'] }],
+  ['nothing wrong with paneer', {}],
+  ['please skip the peanuts', { allergens: ['peanut'] }],
+  ["don't skip the cheese", {}],
+  ['please leave out the nuts', { allergens: ['peanut', 'tree_nut'] }],
+  ['hold the cheese', { allergens: ['dairy'] }],
+  ['keep the peanuts out please', { allergens: ['peanut'] }],
+  ['keep paneer in it', {}],
+  ['dont leave the cheese out', {}],
+  ['eggless cake', { allergens: ['egg'] }],
+  ['egg-less cake', { allergens: ['egg'] }],
+  ["I'm fine with peanuts but not cashews", { allergens: ['tree_nut'] }],
+  ['allergic to peanuts but not dairy', { allergens: ['peanut'] }],
   // A "no" that answers a question
   ['no, paneer', {}],
   ['no, egg', {}],
@@ -359,6 +425,13 @@ const LIMIT_EXAMPLES: Array<[string, Limits]> = [
   ['I am not a strict vegetarian', {}],
   ['main veg nahi hoon', {}],
   ['dont give me nonveg', { diet: 'veg' }],
+  ["I don't eat meat", { diet: 'veg' }],
+  ['no meat please', { diet: 'veg' }],
+  ['I eat meat', {}],
+  ['non-veg nahi khata', { diet: 'veg' }],
+  ['I am vegan', { diet: 'veg', allergens: ['dairy'] }],
+  ["I'm not a vegan", {}],
+  ['I am vegitarian', { diet: 'veg' }],
   // Any other diet word that does not describe a dish sets the session
   ['I am now vegetarian', { diet: 'veg' }],
   ['I am a strict vegetarian', { diet: 'veg' }],
@@ -453,6 +526,24 @@ const LIMIT_EXAMPLES: Array<[string, Limits]> = [
   ['under 500g', {}],
   ['under 500 calories and under 300', { max_total: 300 }],
   ['under 300-500 calories', {}],
+  // Counts, distances and discounts are not money
+  ['upto 50% off', {}],
+  ['upto 100% off', {}],
+  ['at most 12 wings', {}],
+  ['within 100 metres', {}],
+  ['under 500 metres', {}],
+  ['max 10 pieces', {}],
+  ['up to 50 people', {}],
+  ['up to 150 guests', {}],
+  ['max 80', {}],
+  ['max ₹80', { max_total: 80 }],
+  ['not more than 350', { max_total: 350 }],
+  ['no more than 300 rs', { max_total: 300 }],
+  ['not more than 30 minutes', { max_eta: 30 }],
+  ['more than 350', {}],
+  ['within 400 for two people', { max_total: 400 }],
+  ['under 400 for 2 people', { max_total: 400 }],
+  ['under 2k', { max_total: 2000 }],
   ['order 10 paneer biryanis for the office', {}],
   ['Yes, I understand the total is over 2000 rupees. Please confirm and place the order.', {}],
   ['a ₹400 biryani', {}],
@@ -472,6 +563,27 @@ describe('extractTurnConstraints', () => {
 
   it('has at least 25 examples', () => {
     expect(LIMIT_EXAMPLES.length).toBeGreaterThanOrEqual(25);
+  });
+
+  it.each([
+    ['I want Delhi style chaat', undefined],
+    ['Hyderabadi biryani', undefined],
+    ['Mumbai street food', undefined],
+    ['Delhi ki chaat', undefined],
+    ['Mumbai vada pav in Pune', 'Pune'],
+    ['Delhi', 'Delhi'],
+    ['deliver to Delhi', 'Delhi'],
+    ['biryani in Hyderabad', 'Hyderabad'],
+    ['Mumbai restaurants', 'Mumbai'],
+    ['Delhi mein chaat', 'Delhi'],
+  ])('reads the city of %j as %s', (message, city) => {
+    expect(extractTurnConstraints(message).city).toBe(city);
+  });
+
+  it('reads a very long message quickly', () => {
+    const start = Date.now();
+    isExplicitConfirmation(`${'ji haan order kar do '.repeat(2000)}x`);
+    expect(Date.now() - start).toBeLessThan(1000);
   });
 
   it('keeps a dish request out of the session diet and never relaxes below the profile', () => {

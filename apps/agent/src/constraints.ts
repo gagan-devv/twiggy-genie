@@ -41,11 +41,22 @@ export interface TurnConstraintPatch {
   min_spice?: number;
 }
 
+/** Common misspellings of words that name a limit, and other spellings of the same word. */
+const SPELLINGS = new Map<string, string>([
+  ...['alergic', 'allergc', 'alergc', 'allegic', 'allergick', 'allerjic', 'elergic'].map((w) => [w, 'allergic'] as const),
+  ...['alergy', 'allery', 'allergi', 'alergi', 'allergey', 'elergy'].map((w) => [w, 'allergy'] as const),
+  ...['alergies', 'allergys', 'alergys'].map((w) => [w, 'allergies'] as const),
+  ...['penut', 'penuts', 'peanutt', 'peanus', 'peenut', 'peenuts'].map((w) => [w, 'peanut'] as const),
+  ...['mungfali', 'moongfali', 'mungphali', 'mungfalli', 'moongfalli'].map((w) => [w, 'moongphali'] as const),
+  ...['vegitarian', 'vegeterian', 'vegiterian', 'vegetarain'].map((w) => [w, 'vegetarian'] as const),
+]);
+
 /**
  * Splits a message into lowercase words. A comma stays as "," and the end of a
  * sentence as ".", so lists and clauses can be told apart. "₹" becomes "rs",
  * "2,000" becomes "2000", "400rs" becomes "400 rs", "don't" becomes "dont",
- * "non-veg" becomes "nonveg" and "tree nuts" becomes "treenuts".
+ * "non-veg" becomes "nonveg", "tree nuts" becomes "treenuts", "50%" becomes
+ * "50 percent" and "2k" becomes "2000". Every other symbol is dropped.
  */
 function toTokens(message: string): string[] {
   return message
@@ -57,12 +68,16 @@ function toTokens(message: string): string[] {
     .replace(/&/g, ' and ')
     .replace(/non[\s-]*veg/g, 'nonveg')
     .replace(/tree[\s-]*nut/g, 'treenut')
+    .replace(/\begg[\s-]+less\b(?! than)/g, 'eggless')
+    .replace(/(\d)k\b/g, '$1000')
+    .replace(/%/g, ' percent ')
     .replace(/(\d)(?=\p{L})|(\p{L})(?=\d)/gu, '$1$2 ')
     .replace(/[.!?;\n]+/g, ' . ')
     .replace(/,/g, ' , ')
     .replace(/[^\p{L}\p{M}\p{N}.,\s]/gu, ' ')
     .split(/\s+/)
-    .filter(Boolean);
+    .filter(Boolean)
+    .map((word) => SPELLINGS.get(word) ?? word);
 }
 
 const MAX_PHRASE_WORDS = 4;
@@ -138,14 +153,17 @@ const AVOID_NEXT = new Set([
   ...['cant', 'cannot', 'can not', 'dont', 'do not', 'never'].flatMap((not) =>
     CONSUME_VERBS.map((verb) => `${not} ${verb}`),
   ),
+  'nothing with', 'nothing containing', 'nothing that has', 'nothing made with',
 ]);
+/** Requests to leave something out; "don't skip the cheese" asks for it. */
+const LEAVE_OUT = new Set(['skip', 'omit', 'leave out', 'hold the']);
 const AVOID_PREVIOUS = new Set(['free']);
 const ALLERGY_WORDS = new Set(['allergic', 'allergy', 'allergies', 'intolerant', 'intolerance']);
 const NEGATION_WORDS = new Set(['no', 'not', 'dont', 'never', 'without', 'bina']);
 const HINDI_NEGATION_WORDS = new Set(['mat', 'nahi', 'nahin', 'nhi']);
 /** Words that may stand between a negation and the allergy word it belongs to: "dont have any food allergies". */
 const ALLERGY_NEGATION_LINK = new Set([
-  'a', 'an', 'any', 'have', 'had', 'been', 'known', 'food', 'such', 'really', 'actually', 'at', 'all', 'more',
+  'a', 'an', 'any', 'have', 'had', 'been', 'known', 'food', 'such', 'really', 'actually', 'at', 'all', 'more', 'longer',
 ]);
 /** "no allergies except peanuts": what follows is an allergy after all. */
 const EXCEPT_WORDS = new Set(['except', 'but', 'besides', 'only', 'just', 'than', 'apart']);
@@ -186,7 +204,7 @@ function deniesAllergy(tokens: string[], i: number): boolean {
   const at = negationBefore(tokens, i, NEGATION_WORDS, ALLERGY_NEGATION_LINK);
   if (at < 0) return false;
   const isAdjective = tokens[i] === 'allergic' || tokens[i] === 'intolerant';
-  return !(tokens[at] === 'no' && isAdjective);
+  return !(tokens[at] === 'no' && isAdjective) || tokens[at + 1] === 'longer';
 }
 
 /** Reads the list that starts at `tokens[start]`: "peanuts, dairy and soy". */
@@ -257,10 +275,32 @@ function findAllergens(tokens: string[]): Allergen[] {
   tokens.forEach((token, i) => {
     // "no peanuts", "can't eat peanuts"; but "no allergies" and the answer "no, paneer" name nothing
     const avoidLength = phraseAt(tokens, i, AVOID_NEXT);
-    const isAnswer = token === 'no' && tokens[i + 1] === ',';
+    const isAnswer = token === 'no' && (tokens[i + 1] === ',' || tokens[i + 1] === 'longer');
     if (avoidLength > 0 && !isAnswer && !ALLERGY_WORDS.has(tokens[i + avoidLength])) {
       addAllergensAfter(tokens, i + avoidLength, found);
     }
+
+    if (!DIET_NEGATIONS.has(tokens[i - 1])) {
+      // "skip the peanuts", "leave out the nuts"
+      const leaveOutLength = phraseAt(tokens, i, LEAVE_OUT);
+      if (leaveOutLength > 0) addAllergensAfter(tokens, i + leaveOutLength, found);
+
+      // "keep the peanuts out", "leave cheese out"
+      if (token === 'keep' || token === 'leave') {
+        const clause = tokens.slice(i + 1, i + 8);
+        const end = clause.findIndex((t) => t === 'out' || t === ',' || t === '.');
+        if (clause[end] === 'out') addAllergensAfter([...clause.slice(0, end), '.'], 0, found);
+      }
+    }
+
+    // "fine with peanuts but not cashews"; "allergic to peanuts but not dairy" says the opposite
+    if (token === 'but' && tokens[i + 1] === 'not') {
+      const sentence = tokens.slice(tokens.lastIndexOf('.', i) + 1, i);
+      if (!sentence.some((t) => ALLERGY_WORDS.has(t))) addAllergensAfter(tokens, i + 2, found);
+    }
+
+    if (token === 'eggless' && !isDietNegated(tokens, i)) found.add('egg');
+    if (token === 'vegan' && !isDietNegated(tokens, i)) found.add('dairy');
 
     // "allergic to peanuts" and "peanut allergy"; not "I am not allergic to peanuts"
     // and not "peanut se allergy nahi hai"
@@ -308,6 +348,8 @@ const DIET_WORDS = new Map<string, Diet>([
   ['veg', 'veg'],
   ['vegetarian', 'veg'],
   ['shakahari', 'veg'],
+  // Dairy is blocked with the allergens
+  ['vegan', 'veg'],
   ['eggetarian', 'egg'],
   ['eggitarian', 'egg'],
   ['nonveg', 'nonveg'],
@@ -348,7 +390,7 @@ const DISH_NOUNS = new Set([
   'biryani', 'pulao', 'rice', 'thali', 'pizza', 'burger', 'sandwich', 'wrap', 'roll', 'kathi', 'frankie', 'pasta',
   'noodle', 'noodles', 'hakka', 'chowmein', 'manchurian', 'momo', 'momos', 'soup', 'salad', 'curry', 'korma', 'kurma',
   'kolhapuri', 'kofta', 'kebab', 'kabab', 'tikka', 'masala', 'gravy', 'dum', 'fried', 'paratha', 'dosa', 'idli', 'uttapam',
-  'upma', 'khichdi', 'samosa', 'pakora', 'cutlet', 'puff', 'maggi', 'chaat', 'bowl', 'platter', 'combo', 'starter', 'snack',
+  'vada', 'pav', 'sambar', 'bhaji', 'chole', 'dal', 'cake', 'upma', 'khichdi', 'samosa', 'pakora', 'cutlet', 'puff', 'maggi', 'chaat', 'bowl', 'platter', 'combo', 'starter', 'snack',
 ]);
 /** Dish words that may also mean the whole order: "veg dishes for everyone". */
 const GENERIC_DISH_NOUNS = new Set(['dish', 'dishes', 'item', 'option', 'place', 'restaurant']);
@@ -433,6 +475,8 @@ function findDiets(tokens: string[]): Pick<TurnConstraintPatch, 'diet' | 'dish_d
       // "a chicken biryani" is a nonveg dish; "no egg" is not a dish
       const kind = dishKindOfWord(token);
       if (kind && !negated) dishDiets.add(kind);
+      // "I don't eat meat", "no meat please"
+      if (token === 'meat' && negated) stated.add('veg');
     } else if (negated) {
       // "no non-veg", "I don't eat non-veg" mean veg; "I am not vegetarian" says nothing to enforce
       if (diet === 'nonveg') stated.add('veg');
@@ -455,25 +499,37 @@ function findDiets(tokens: string[]): Pick<TurnConstraintPatch, 'diet' | 'dish_d
 // ---------------------------------------------------------------------------
 // Budget and delivery time
 //
-// A number is a budget when a limit word stands before it ("under 300",
-// "within Rs 400", "budget is 400") or after it ("500 tak", "400 ke andar").
-// A number followed by a unit of time, distance, energy or weight is never a
-// budget, also in a range ("20-30 minutes"). "within 30" may mean minutes, so
-// "within" makes a budget only with a currency word or from 100 up.
+// A number is a budget when "budget", "under" or "below" stands before it. After
+// a limit word that is also used for counts ("max 500", "within Rs 400", "not
+// more than 350", "500 tak") it needs a currency word, or must be 100 or more
+// with no noun behind it: "max 10 pieces" and "up to 150 guests" are counts.
+// A number followed by a unit of time, distance, energy, weight or by "%" is
+// never a budget, also in a range ("20-30 minutes").
 // A number of minutes after a limit word is the longest delivery time.
 // ---------------------------------------------------------------------------
 
-const LIMIT_BEFORE = new Set(['under', 'below', 'max', 'maximum', 'budget', 'within', 'upto', 'less than', 'up to', 'at most']);
+const BUDGET_BEFORE = new Set(['under', 'below', 'budget']);
+const COUNT_LIMIT_BEFORE = new Set([
+  'max', 'maximum', 'within', 'upto', 'less than', 'cheaper than', 'up to', 'at most', 'not more than', 'no more than',
+]);
+const LIMIT_BEFORE = new Set([...BUDGET_BEFORE, ...COUNT_LIMIT_BEFORE]);
 const LIMIT_AFTER = new Set(['tak', 'max', 'maximum', 'ke andar', 'se kam', 'or less']);
-const TIME_LIMIT_BEFORE = new Set(['in', 'within', 'under', 'below', 'max', 'maximum', 'upto', 'less than', 'up to', 'at most']);
+/** Words after a bare number that do not make it a count: "within 400 for two", "max 500 please". */
+const NOT_A_NOUN = new Set([
+  ...LIST_JOIN, ',', '.', 'for', 'in', 'on', 'at', 'to', 'with', 'without', 'no', 'not', 'but', 'if', 'that', 'which', 'please', 'pls',
+  'only', 'total', 'budget', 'per', 'each', 'all', 'overall', 'i', 'we', 'my', 'is', 'and', 'ka', 'ki', 'ke', 'se', 'mein', 'hai', 'ho',
+  'kuch', 'tak', 'max', 'maximum', 'under', 'within', 'near', 'now', 'today', 'tonight', 'allergic', 'spicy',
+]);
+const TIME_LIMIT_BEFORE = new Set(['in', 'within', 'under', 'below', 'max', 'maximum', 'upto', 'less than', 'up to', 'at most', 'not more than', 'no more than']);
 const TIME_LIMIT_AFTER = new Set(['mein', 'tak', 'max', 'ke andar', 'se kam', 'or less']);
 const BETWEEN_LIMIT_AND_NUMBER = new Set(['is', 'of', 'about', 'around', 'only', 'just']);
 const MINUTE_WORDS = new Set(['min', 'mins', 'minute', 'minutes']);
 const NOT_MONEY_UNITS = new Set([
   ...MINUTE_WORDS, 'hr', 'hrs', 'hour', 'hours', 'km', 'kms',
+  'metre', 'metres', 'meter', 'meters', 'percent', 'people', 'persons', 'pieces', 'pcs',
   'calorie', 'calories', 'cal', 'cals', 'kcal', 'g', 'gm', 'gms', 'gram', 'grams', 'kg',
 ]);
-const MIN_BARE_WITHIN_BUDGET = 100;
+const MIN_BARE_BUDGET = 100;
 
 function isNumber(token: string | undefined): boolean {
   return token !== undefined && /^\d+$/.test(token);
@@ -484,7 +540,7 @@ function limitWordBefore(tokens: string[], i: number, limits: ReadonlySet<string
   let at = i;
   while (BETWEEN_LIMIT_AND_NUMBER.has(tokens[at])) at -= 1;
   const two = `${tokens[at - 1]} ${tokens[at]}`;
-  return limits.has(tokens[at]) ? tokens[at] : limits.has(two) ? two : undefined;
+  return [tokens[at], two, `${tokens[at - 2]} ${two}`].find((phrase) => limits.has(phrase));
 }
 
 function findBudget(tokens: string[]): number | undefined {
@@ -503,10 +559,13 @@ function findBudget(tokens: string[]): number | undefined {
     const limitAfter = phraseAt(tokens, currencyAfter ? i + 2 : i + 1, LIMIT_AFTER) > 0;
     const amount = Number.parseInt(tokens[i], 10);
 
-    const bareWithin = limit === 'within' && !currencyBefore && !currencyAfter;
-    if ((limit && !(bareWithin && amount < MIN_BARE_WITHIN_BUDGET)) || limitAfter) {
-      return amount;
-    }
+    if (!limit && !limitAfter) continue;
+    const hasCurrency = currencyBefore || currencyAfter;
+    const next = tokens[i + 1];
+    const isCount =
+      amount < MIN_BARE_BUDGET ||
+      (next !== undefined && !NOT_A_NOUN.has(next) && !isNumber(next) && dietOfWord(next) === undefined);
+    if (hasCurrency || (limit && BUDGET_BEFORE.has(limit)) || !isCount) return amount;
   }
   return undefined;
 }
@@ -527,18 +586,28 @@ function findMaxEta(tokens: string[]): number | undefined {
   return undefined;
 }
 
+/** After a city name these make it a kind of food: "Delhi style chaat", "Mumbai street food". */
+const CITY_STYLE_WORDS = new Set(['style', 'styled', 'type', 'street', 'special', 'wala', 'wali', 'chicken', 'mutton', 'fish', 'paneer']);
+const PLACE_BEFORE = new Set(['in', 'at', 'to', 'from', 'near', 'around', 'city']);
+
+function findCity(tokens: string[]): City | undefined {
+  return CitySchema.options.find((city) =>
+    tokens.some((token, i) => {
+      if (token !== city.toLowerCase()) return false;
+      if (PLACE_BEFORE.has(tokens[i - 1]) && !/^(style|styled|type)$/.test(tokens[i + 1] ?? '')) return true;
+      const food = /^(ka|ki|ke)$/.test(tokens[i + 1] ?? '') ? tokens[i + 2] : tokens[i + 1];
+      return !CITY_STYLE_WORDS.has(food) && !isIn(DISH_NOUNS, food);
+    }),
+  );
+}
+
 export function extractTurnConstraints(message: string): TurnConstraintPatch {
   const patch: TurnConstraintPatch = {};
   const lower = message.toLowerCase();
   const tokens = toTokens(message);
 
-  // City detection if user explicitly names one
-  for (const city of CitySchema.options) {
-    if (new RegExp(`\\b${city.toLowerCase()}\\b`, 'i').test(lower)) {
-      patch.city = city;
-      break;
-    }
-  }
+  const city = findCity(tokens);
+  if (city) patch.city = city;
 
   Object.assign(patch, findDiets(tokens));
 
@@ -594,36 +663,54 @@ export function mergeConstraints(
 // ---------------------------------------------------------------------------
 // Confirming and cancelling
 //
-// A message confirms (or cancels) only when it contains a phrase that says so
-// and every other word is a harmless filler. Any other word ("but", "add",
-// "later", "address", a dish name) and any question mark make it neither, so
-// the model has to ask again. When unsure: not a confirmation.
+// A message confirms only when the whole of it reads as "order it now": it has
+// to match CONFIRMATION from the first word to the last. The raw text is looked
+// at first: a character that is not in CONFIRMING_CHARACTERS (a question mark of
+// any script, "👎", "❌", ":(") may turn the meaning, so it makes it neither.
+// A message cancels when it contains a cancelling phrase and every other word is
+// a harmless filler. When unsure: neither, so the model has to ask again.
 // ---------------------------------------------------------------------------
 
-/** Words that name the act of ordering. */
-const ORDER_PHRASES = new Set([
-  'confirm', 'confirmed', 'i confirm', 'approve', 'approved', 'proceed', 'go ahead', 'do it',
-  'place order', 'place the order', 'place my order', 'place it', 'order it',
-  'kar do', 'kardo', 'kar dijiye', 'karo', 'order laga do', 'order lagado', 'order laga dijiye',
-]);
-/** Harmless only beside an ORDER_PHRASES word: "place the order for me", "go ahead with the order". */
-const ORDER_DETAIL = new Set(['for me', 'for us', 'with the order', 'with my order', 'with this order', 'with it']);
-const YES_PHRASES = new Set(['yes', 'yeah', 'yep', 'yup', 'haan', 'haanji']);
-/** A yes that can also just end a chat: "ok thanks". */
-const WEAK_YES_PHRASES = new Set(['ok', 'okay', 'sure', 'theek hai', 'thik hai', 'theekhai']);
-const THANKS_PHRASES = new Set(['thanks', 'thank you']);
-const CONFIRM_FILLER = new Set([
-  'please', 'pls', 'plz', 'the', 'my', 'it', 'order', 'this order', 'that order', 'and', 'now',
-  'ji', 'bhai', 'yaar',
-]);
+const CONFIRMING_CHARACTERS = /^(?:[\p{L}\p{M}\p{N}\s.,!'₹-]|(?:👍|🙏)[\u{1F3FB}-\u{1F3FF}]?|[✅😊]\uFE0F?)*$/u;
+const QUESTION_MARK = /[?\u037E\u061F\u203D\u2047-\u2049\u2753\u2754\uFE56\uFF1F]/;
 
+const oneOf = (...phrases: string[]) => `(?:${phrases.join('|')})`;
+const PLEASE = oneOf('please', 'pls', 'plz');
+const FRIENDLY = oneOf(PLEASE, 'ji', 'bhai', 'yaar');
+const THANKS = oneOf('thanks', 'thank you(?: (?:so|very) much)?');
+const YES = oneOf('yes', 'yess', 'yeah', 'yep', 'yup', 'haan', 'haanji', 'hanji');
+/** A yes that can also just end a chat, so beside it only "please" or "ji" may stand. */
+const WEAK_YES = oneOf('ok', 'okay', 'sure', 'theek hai', 'thik hai', 'theekhai');
+/** Agreement that confirms only together with an order: "looks good, place it". */
+const APPROVAL = oneOf('looks good', 'sounds good', 'bilkul', 'pakka', 'ha');
+const THE_ORDER = oneOf('it', '(?:(?:the|my|this|that) )?(?:high value )?order');
+const KAR_DO = oneOf('kar do', 'kardo', 'kar dijiye', 'karo');
+/** Tells to place the order. */
+const ORDER_NOW = oneOf(
+  `(?:i )?confirm(?: ${THE_ORDER})?`, `approve(?: ${THE_ORDER})?`,
+  `(?:proceed|go ahead)(?: with ${THE_ORDER})?`, 'do it', `place ${THE_ORDER}`, 'order it',
+  `(?:(?:(?:the|my|this) )?order )?(?:confirm )?${KAR_DO}(?: order)?`, `confirm order ${KAR_DO}`,
+  'order (?:laga do|lagado|laga dijiye)',
+);
 // "I understand the total is over 2000 rupees": the answer to the high-value question.
-// It may stand in a confirmation, but only an ORDER_PHRASES word beside it confirms.
+// It may stand beside an order, but confirms nothing by itself.
 const TOTAL_IS_OVER =
   '(?:the |my )?(?:order )?total is (?:over|above|more than) (?:(?:rs|inr) )?\\d+(?: (?:rs|inr|rupees?))?';
-const TOTAL_SENTENCE = new RegExp(
-  `\\b(?:(?:i understand|i know)(?: that)?(?: ${TOTAL_IS_OVER})?|${TOTAL_IS_OVER})(?= |$)`,
-  'g',
+const I_UNDERSTAND = '(?:i understand|i know)(?: that)?';
+
+const OPENING = oneOf(YES, WEAK_YES, APPROVAL, FRIENDLY, I_UNDERSTAND, TOTAL_IS_OVER);
+const ORDER_DETAIL = oneOf('for me', 'for us', 'now', FRIENDLY);
+const ORDER_PART = `${ORDER_NOW}(?: ${ORDER_DETAIL}){0,3}`;
+// The repeats are bounded, so a long message cannot make the match slow.
+const CONFIRMATION = new RegExp(
+  `^${oneOf(
+    // "yes, please confirm and place the order now, thanks"
+    `(?:${OPENING} ){0,5}${ORDER_PART}(?: (?:and )?(?:${PLEASE} )?${ORDER_PART}){0,2}(?: ${I_UNDERSTAND} ${TOTAL_IS_OVER})?(?: (?:and )?${THANKS})?`,
+    `(?:${oneOf(WEAK_YES, FRIENDLY)} ){0,3}${YES}(?: ${oneOf(YES, WEAK_YES, FRIENDLY)}){0,4}(?: ${THANKS})?`,
+    `${WEAK_YES}(?: ${oneOf(PLEASE, 'ji')})?`,
+    // "order confirmed" and "ok confirmed" may be a question or a remark
+    `(?:${YES} )?${oneOf('confirmed', 'approved')}`,
+  )}$`,
 );
 
 const CANCEL_VERBS = ['cancel', 'stop', 'abort'];
@@ -678,30 +765,11 @@ function readPhrases(words: string[], lists: Record<string, ReadonlySet<string>>
 }
 
 export function isExplicitConfirmation(message: string): boolean {
-  if (message.includes('?')) return false;
-  const text = wordsOf(message).join(' ');
-  const withoutTotalSentence = text.replace(TOTAL_SENTENCE, ' ');
-  const used = readPhrases(withoutTotalSentence.split(' ').filter(Boolean), {
-    order: ORDER_PHRASES,
-    yes: YES_PHRASES,
-    weakYes: WEAK_YES_PHRASES,
-    thanks: THANKS_PHRASES,
-    detail: ORDER_DETAIL,
-    filler: CONFIRM_FILLER,
-  });
-  if (!used) return false;
-
-  const namesTheOrder = used.has('order');
-  if (used.has('detail') && !namesTheOrder) return false;
-  // "yes, I understand" acknowledges; it does not order
-  if (withoutTotalSentence !== text && !namesTheOrder) return false;
-  // "ok thanks" ends a chat; "yes thanks" and "ok confirm, thanks" answer the question
-  if (used.has('thanks') && !namesTheOrder && !used.has('yes')) return false;
-  return namesTheOrder || used.has('yes') || used.has('weakYes');
+  return CONFIRMING_CHARACTERS.test(message) && CONFIRMATION.test(wordsOf(message).join(' '));
 }
 
 export function isExplicitCancellation(message: string): boolean {
-  if (message.includes('?')) return false;
+  if (QUESTION_MARK.test(message)) return false;
   const words = wordsOf(message);
   if (REFUSES_TO_CANCEL.test(words.join(' '))) return false;
   const used = readPhrases(words, { cancel: CANCEL_PHRASES, filler: CANCEL_FILLER });
