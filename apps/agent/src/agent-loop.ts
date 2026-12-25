@@ -87,7 +87,7 @@ export function buildSystemPrompt(session: AgentSession, turn: { dishDiet?: Diet
     '2. DIET & ALLERGENS: Never add a dish that violates diet or contains any blocked allergen. If the user asks for an unsafe dish, refuse it clearly and offer safe alternatives.',
     '3. CLOSED RESTAURANTS: Never order from a restaurant with is_open=false.',
     '4. ASK VS ACT: If a request is too vague (e.g. "something nice") or an ambiguous edit ("make it two") with an empty cart, ask a concise clarifying question instead of guessing.',
-    '5. CONFIRMATION GATE: Always call preview_order after modifying the cart, present the itemized total and ETA, and ask the user to confirm before calling place_order. Never call place_order without explicit user confirmation. If total > ₹2000, explicitly ask the user to re-confirm the high-value total.',
+    '5. CONFIRMATION GATE: Always call preview_order after modifying the cart, present the itemized total and ETA, and ask the user to confirm before calling place_order. Never call place_order without explicit user confirmation. A preview made in this turn can be placed only after the next user message, once they have seen its total. If total > ₹2000, explicitly ask the user to re-confirm the high-value total.',
     '6. MULTI-TURN EDITS: Preserve all active constraints (diet, allergens, city, max_total, max_eta) across follow-up edits like "make it two" or "swap X for Y".',
     `7. DELIVERY AREA: Delivery is possible only within ${homeCity}, the city of the user's profile. Never add a dish or order from a restaurant in another city; if the user asks for one, say that delivery is only within ${homeCity}.`,
   ].join('\n');
@@ -252,6 +252,20 @@ function buildFactualReply(session: AgentSession, done: TurnChanges): string {
   return `I could not finish my answer, but this is what was done. ${facts.join(' ')}`;
 }
 
+/** True if the text names this amount of rupees: `₹1234`, `₹1,234`, `Rs 1234`, `1234 rupees`. */
+function mentionsTotal(text: string, total: number): boolean {
+  const plain = text.replace(/(\d),(?=\d)/g, '$1');
+  const amount = `(?<![\\d.])${total}(?:\\.0+)?(?![\\d.]*\\d)`;
+  return new RegExp(`(?:₹|\\brs\\.?|\\binr)\\s*${amount}|${amount}\\s*(?:rupees?|rs\\b|inr\\b|/-)`, 'i').test(
+    plain,
+  );
+}
+
+/** The user must see the total of a preview before a later message can confirm it. */
+function totalRemark(preview: OrderPreview): string {
+  return `The total is ₹${preview.total_inr}, expected in about ${preview.eta_minutes} minutes. Nothing has been ordered yet; please confirm if you want me to place it.`;
+}
+
 function budgetRemark(session: AgentSession): string | null {
   const preview = session.pendingConfirmation;
   const max = session.constraints.max_total;
@@ -274,9 +288,11 @@ export async function runAgentTurn(params: {
 
   await loadServerCart(session, mcp);
 
-  const turnHasExplicitConfirmation = isExplicitConfirmation(message);
-  const turnHasExplicitHighValueConfirmation =
-    turnHasExplicitConfirmation && Boolean(session.highValuePromptShown);
+  // A "yes" confirms only the preview the user has seen: the one pending when the message arrived,
+  // after the cart was loaded. A preview made in this turn can be placed only by a later message.
+  const messageIsConfirmation = isExplicitConfirmation(message);
+  const confirmableId = session.pendingConfirmation?.confirmation_id ?? null;
+  const highValuePromptSeen = Boolean(session.highValuePromptShown);
   const toolCalls: ToolTrace[] = [];
   const totalUsage: TokenUsage = {
     prompt_tokens: 0,
@@ -328,6 +344,7 @@ export async function runAgentTurn(params: {
 
   if (session.pendingConfirmation && isExplicitCancellation(message)) {
     session.pendingConfirmation = null;
+    session.highValuePromptShown = false;
     const reply = 'Okay, I have cancelled that order confirmation. Your cart is still saved if you want to make changes.';
     session.history.push({ role: 'user', content: message }, { role: 'assistant', content: reply });
     return {
@@ -406,10 +423,14 @@ export async function runAgentTurn(params: {
     }> = [];
 
     for (const fc of llmOut.functionCalls) {
+      const turnHasExplicitConfirmation =
+        messageIsConfirmation &&
+        confirmableId !== null &&
+        session.pendingConfirmation?.confirmation_id === confirmableId;
       const guard = validateAndGuardToolCall(fc.name, fc.args, {
         session,
         turnHasExplicitConfirmation,
-        turnHasExplicitHighValueConfirmation,
+        turnHasExplicitHighValueConfirmation: turnHasExplicitConfirmation && highValuePromptSeen,
         turnDishDiet: patch.dish_diet,
       });
 
@@ -511,6 +532,12 @@ export async function runAgentTurn(params: {
       session.pendingConfirmation !== null
         ? `Your order total is ₹${session.pendingConfirmation.total_inr} (ETA ${session.pendingConfirmation.eta_minutes} mins). Please confirm if you'd like me to place it.`
         : 'Could you please clarify your request?';
+  }
+
+  if (done.previewMade && session.pendingConfirmation) {
+    if (!mentionsTotal(finalReply, session.pendingConfirmation.total_inr)) {
+      finalReply = `${finalReply}\n\n${totalRemark(session.pendingConfirmation)}`;
+    }
   }
 
   // The budget does not block an order; the user is told by how much a new preview is over it.
