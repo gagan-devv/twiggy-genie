@@ -72,6 +72,8 @@ function toTokens(message: string): string[] {
     .replace(/(\d)k\b/g, '$1000')
     .replace(/%/g, ' percent ')
     .replace(/(\d)(?=\p{L})|(\p{L})(?=\d)/gu, '$1$2 ')
+    // "no" + line break + "peanuts" is one sentence
+    .replace(/\b(no|without|avoid|exclude|allergic to|allergy to)[^\S\n]*\n\s*/g, '$1 ')
     .replace(/[.!?;\n]+/g, ' . ')
     .replace(/,/g, ' , ')
     .replace(/[^\p{L}\p{M}\p{N}.,\s]/gu, ' ')
@@ -111,7 +113,8 @@ const CURRENCY_WORDS = new Set(['rs', 'inr', 'rupee', 'rupees', 'rupaye', 'rupay
 // A "no" that answers ("no, paneer") names nothing to avoid.
 // Only a negation that belongs to the allergy word cancels it: "not allergic",
 // "no allergies", "allergy nahi hai". In "dont worry im allergic to peanuts" and
-// "no I am allergic to dairy" it belongs to something else.
+// "no I am allergic to dairy" it belongs to something else. It clears only the foods it
+// names, up to the next "but", comma or subject; the rest is read on its own (see readDenial).
 // ---------------------------------------------------------------------------
 
 const ALLERGEN_WORDS = new Map<string, Allergen[]>([
@@ -161,6 +164,13 @@ const AVOID_NEXT = new Set([
   ...['cant', 'cannot', 'can not', 'dont', 'do not', 'never'].flatMap((not) =>
     [...CONSUME_VERBS, 'order'].map((verb) => `${not} ${verb}`),
   ),
+  // "it must not contain peanuts", "I shouldn't have gluten", "my wife doesn't eat eggs"
+  'not contain', 'cant contain', 'doesnt contain',
+  ...['shouldnt', 'should not', 'mustnt', 'must not'].flatMap((not) =>
+    [...CONSUME_VERBS, 'order', 'contain'].map((verb) => `${not} ${verb}`),
+  ),
+  ...['doesnt', 'does not'].flatMap((not) => ['eat', 'take', 'want'].map((verb) => `${not} ${verb}`)),
+  'anything but', 'anything except', 'everything but', 'everything except', 'neither', 'zero', 'free of', 'free from',
   'nothing with', 'nothing containing', 'nothing that has', 'nothing made with',
 ]);
 /** Requests to leave something out; "don't skip the cheese" asks for it. */
@@ -296,6 +306,8 @@ function beginsRequest(tokens: string[], i: number, start: number, head: AvoidHe
     if (tokens[i] === 'can' && /^(eat|have|take)$/.test(tokens[i + 1])) return 0;
     return Math.max(phraseAt(tokens, i, ANSWER_PHRASES), phraseAt(tokens, i, REQUEST_PHRASES));
   }
+  // "no allergies I want paneer"
+  if (i === start && head === 'allergy' && tokens[i - 1] !== 'to') return phraseAt(tokens, i, REQUEST_PHRASES);
   if (!BEFORE_REQUEST.has(tokens[i - 1]) && !isFood(tokens[i - 1])) return 0;
   // The unwanted food comes first: "allergic to peanuts, so get ..." but not "allergic to just get ...";
   // or nothing is unwanted: "no please add cheese", "no allergies but I want paneer"
@@ -466,13 +478,54 @@ function hasBadReactionAt(tokens: string[], i: number): boolean {
   return BAD_REACTION.test(tokens.slice(i, i + 7).join(' '));
 }
 
+const PERSON =
+  '(?:i|we|he|she|they|wife|husband|son|daughter|kids?|child|children|baby|mother|father|mom|mum|dad|parents|brother|sister|friends?|partner|family)';
+/** "but my wife is", "but Rahul is": an allergy to the foods just denied. "my wife is not" is none. */
+const SAME_ALLERGY = new RegExp(
+  `(?:\\b${PERSON}|^but(?: (?!it|that|this|what|there)\\w+){1,3}) (?:am|is|are|does|do|has|have)(?: (?:too|though|actually|very|really|severely))*(?: [,.]|$)` +
+    `|\\bim(?: [,.]|$)|\\b${PERSON} (?:\\w+ )?(?:cant|cannot|can not|dont|doesnt|does not|avoids?|never)\\b.*\\b(?:them|it|those|that)\\b`,
+);
+/** "I am to cashews", "my son is to egg". */
+const IS_ALLERGIC_TO = new Set(['am to', 'im to', 'is to', 'are to']);
+
+/**
+ * Reads what follows a denied allergy at `tokens[i]`. The denial holds for the foods it
+ * names, up to the next "but", comma or subject: "not allergic to dairy but I am to egg".
+ */
+function readDenial(tokens: string[], i: number, found: Set<Allergen>): void {
+  let end = i + 1;
+  while (end < tokens.length && !/^(?:[,.]|but|lekin|par|magar|i|im|we|he|she|they|my|our|his|her)$/.test(tokens[end])) end += 1;
+
+  // A new subject without a comma goes on like "but": every allergen after it counts
+  if (end < tokens.length && !/^[,.]$/.test(tokens[end]) && !BUT_WORDS.has(tokens[end])) {
+    addAllergensAfter(tokens, end, 'allergy', found);
+  }
+  for (let j = i + 1; j < tokens.length && tokens[j] !== '.'; j++) {
+    if (EXCEPT_WORDS.has(tokens[j]) || BUT_WORDS.has(tokens[j])) addAllergensAfter(tokens, j + 1, 'allergy', found);
+    if (phraseAt(tokens, j, IS_ALLERGIC_TO) === 2) addAllergensAfter(tokens, j + 2, 'allergy', found);
+  }
+
+  // "but my wife is", "but my wife is allergic": to the same foods
+  const rest = tokens.slice(end);
+  const next = rest.findIndex((t) => ALLERGY_WORDS.has(t));
+  const isNamedAgain =
+    next >= 0 && !deniesAllergy(tokens, end + next) && !/^(?:to|se)$/.test(rest[next + 1] ?? '') &&
+    allergensOfWord(rest[next - 1] ?? '').length === 0 && !LIST_BEFORE_SKIP.has(rest[next - 1] ?? '');
+  if (isNamedAgain || SAME_ALLERGY.test(rest.join(' '))) {
+    for (const allergen of tokens.slice(i + 1, end).flatMap(allergensOfWord)) found.add(allergen);
+    addAllergensBefore(tokens, i - 1, found);
+  }
+}
+
 function findAllergens(tokens: string[]): Allergen[] {
   const found = new Set<Allergen>();
   tokens.forEach((token, i) => {
     // "no peanuts", "can't eat peanuts"; but "no allergies" and the answer "no, paneer" name nothing
     const avoidLength = phraseAt(tokens, i, AVOID_NEXT);
     const isAnswer = token === 'no' && tokens[i + 1] === ',';
-    const isIdiom = /^dont (?:get me wrong|have (?:much |any )?time)\b/.test(tokens.slice(i, i + 4).join(' '));
+    const isIdiom = /^dont (?:get me wrong|have (?:much |any )?time)\b|^(?:free of|zero) (?:cost|charges?|delivery|fees?)\b/.test(
+      tokens.slice(i, i + 4).join(' '),
+    );
     if (avoidLength > 0 && !isAnswer && !isIdiom) {
       const head = token === 'no' ? 'no' : token === 'avoid' || token === 'exclude' ? 'avoid' : 'without';
       addAllergensAfter(tokens, i + avoidLength, head, found);
@@ -516,19 +569,15 @@ function findAllergens(tokens: string[]): Allergen[] {
         addAllergensAfter(tokens, i + 1, 'allergy', found);
         addAllergensBefore(tokens, i - 1, found);
       }
-      if (isDenied || /^(only|just)$/.test(tokens[i - 1] ?? '')) {
-        // "no allergies except peanuts", "not allergic to dairy, only to nuts",
-        // "not only allergic to peanuts but dairy"
-        for (let j = i + 1; j < tokens.length && tokens[j] !== '.'; j++) {
-          if (EXCEPT_WORDS.has(tokens[j])) addAllergensAfter(tokens, j + 1, 'allergy', found);
-        }
-      }
+      // "no allergies except peanuts", "not allergic to dairy, only to nuts",
+      // "not only allergic to peanuts but dairy"
+      if (isDenied) readDenial(tokens, i, found);
     }
 
     // "gluten free"; "peanut nahi chahiye", "egg nahi khata", "anda mat dalna";
     // and "egg nahi" at the end of a clause: "egg nahi, paneer chahiye"
     const hindiAvoid =
-      HINDI_NEGATION_WORDS.has(token) && /^(chahiye|kha|da+l|[,.]$|$)/.test(tokens[i + 1] ?? '');
+      HINDI_NEGATION_WORDS.has(token) && /^(chahiye|kha|da+l|den|dein|dij|de$|do$|[,.]$|$)/.test(tokens[i + 1] ?? '');
     if (AVOID_PREVIOUS.has(token) || hindiAvoid) {
       addAllergensBefore(tokens, i - 1, found);
     }
@@ -642,7 +691,7 @@ const REFUSING_WORDS = new Set([
 function isNonvegRefused(tokens: string[], i: number): boolean {
   if (isDietNegated(tokens, i)) return true;
   let next = i + 1;
-  while (/^(food|khana|dish|dishes|items?|products?|bhi|is|are|ka|ki)$/.test(tokens[next] ?? '')) next += 1;
+  while (/^(food|khana|dish|dishes|items?|products?|bhi|is|are|ka|ki|bilkul|kabhi)$/.test(tokens[next] ?? '')) next += 1;
   const after = tokens.slice(next, next + 2).join(' ');
   if (/^(nahi|nahin|nhi|mat|free|chhod\w*|band|banned)\b|^(not|never) (allowed|ok|okay|fine|permitted|for)$/.test(after)) return true;
 
@@ -707,7 +756,17 @@ function describesDish(tokens: string[], i: number): boolean {
   return DIET_STRICTNESS[other] < DIET_STRICTNESS[own];
 }
 
+/** "two non-veg meals and one veg meal", "half veg half non-veg": shares of one order, no limit. */
+function isShareOfMixedOrder(tokens: string[], i: number): boolean {
+  const isShare = (at: number) => /^(half|one|two|three|four|five|ek|do|\d+)$/.test(tokens[at - 1] ?? '');
+  // "we are two veg and one non-veg" is about people
+  if (!isShare(i) || tokens.some((t) => /^(am|is|are|hum|hain)$/.test(t))) return false;
+  const diets = new Set(tokens.filter((_, at) => isShare(at)).map(dietOfWord));
+  return diets.has('nonveg') && diets.has('veg') && dietOfWord(tokens[i]) !== 'jain';
+}
+
 function limitsWholeOrder(tokens: string[], i: number, diet: Diet): boolean {
+  if (isShareOfMixedOrder(tokens, i)) return false;
   const isWhole = isAboutPersonOrWholeOrder(tokens, i);
   const isDish = describesDish(tokens, i);
   return diet === 'nonveg' ? isWhole && !isDish : isWhole || !isDish;
@@ -761,6 +820,7 @@ function findDiets(tokens: string[]): Pick<TurnConstraintPatch, 'diet' | 'dish_d
 const BUDGET_BEFORE = new Set(['under', 'below', 'budget']);
 const COUNT_LIMIT_BEFORE = new Set([
   'max', 'maximum', 'within', 'upto', 'less than', 'cheaper than', 'up to', 'at most', 'not more than', 'no more than',
+  'nothing over', 'nothing above', 'not over', 'not above',
 ]);
 const LIMIT_BEFORE = new Set([...BUDGET_BEFORE, ...COUNT_LIMIT_BEFORE]);
 const LIMIT_AFTER = new Set(['tak', 'max', 'maximum', 'ke andar', 'se kam', 'or less']);
@@ -963,6 +1023,7 @@ const CONFIRMATION = new RegExp(
     `${WEAK_YES}(?: ${oneOf(PLEASE, 'ji')})?`,
     // "order confirmed" and "ok confirmed" may be a question or a remark
     `(?:${YES} )?${oneOf('confirmed', 'approved')}`,
+    'haan place kar do', 'order place kar do',
   )}$`,
 );
 
